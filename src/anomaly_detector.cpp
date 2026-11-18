@@ -245,8 +245,11 @@ std::vector<Anomaly> AnomalyDetector::analyze(
             float dz = tA.pos_3d.z - tB.pos_3d.z;
             float dist_3d = std::sqrt(dx * dx + dy * dy + dz * dz);
 
-            // Physical contact: 2D bounding overlap with similar depth, or 3D proximity
-            bool contact = (iou_2d > 0.04f && depth_delta < 2.5f) || (dist_3d < 2.8f);
+            // Filter duplicate detections of the same physical vehicle
+            if (iou_2d > 0.85f && dist_3d < 1.0f) continue;
+
+            // Physical collision requires genuine bounding interpenetration and depth match
+            bool contact = (iou_2d > 0.20f && depth_delta < 2.0f);
 
             if (contact) {
                 float rvx = tA.velocity_3d.x - tB.velocity_3d.x;
@@ -257,7 +260,10 @@ std::vector<Anomaly> AnomalyDetector::analyze(
                 float accA = std::sqrt(tA.acceleration_3d.x * tA.acceleration_3d.x + tA.acceleration_3d.y * tA.acceleration_3d.y + tA.acceleration_3d.z * tA.acceleration_3d.z);
                 float accB = std::sqrt(tB.acceleration_3d.x * tB.acceleration_3d.x + tB.acceleration_3d.y * tB.acceleration_3d.y + tB.acceleration_3d.z * tB.acceleration_3d.z);
 
-                if (rel_speed > 0.8f || accA > 2.5f || accB > 2.5f || iou_2d > 0.12f) {
+                // Real vehicular crash requires substantial closing speed AND impact deceleration / heavy crumple
+                bool is_crash = (rel_speed > 3.0f && (accA > 4.5f || accB > 4.5f)) || (iou_2d > 0.40f && rel_speed > 2.5f);
+
+                if (is_crash) {
                     Anomaly anom;
                     anom.track_id = tA.id;
                     anom.secondary_track_id = tB.id;

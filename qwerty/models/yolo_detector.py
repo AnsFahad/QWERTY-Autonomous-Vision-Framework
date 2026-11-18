@@ -80,6 +80,7 @@ class YOLODetector:
             classes=self.target_classes,
             device=self.device,
             half=self.half and (self.device == "cuda"),
+            agnostic_nms=True,
             verbose=False,
         )
 

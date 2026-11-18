@@ -17,7 +17,7 @@ class CameraConfig:
 @dataclass
 class YOLOConfig:
     model_name: str = "yolov8n.pt"  # nano model for >= 30 FPS live throughput
-    confidence_threshold: float = 0.35
+    confidence_threshold: float = 0.40
     iou_threshold: float = 0.45
     device: str = "cuda"            # 'cuda' or 'cpu'
     half_precision: bool = True     # FP16 inference for high FPS on CUDA

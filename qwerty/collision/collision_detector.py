@@ -75,11 +75,12 @@ class CarCollisionDetector:
     def __init__(
         self,
         fps: float = 30.0,
-        contact_iou_threshold: float = 0.05,
-        max_depth_delta: float = 2.5,
-        max_3d_contact_dist: float = 3.0,
-        min_impact_speed_kmh: float = 2.5,
+        contact_iou_threshold: float = 0.18,
+        max_depth_delta: float = 2.0,
+        max_3d_contact_dist: float = 2.0,
+        min_impact_speed_kmh: float = 8.0,
         event_linger_frames: int = 15,
+        min_event_frames: int = 2,
         vehicle_classes: Optional[Set[int]] = None,
     ):
         self.fps = fps
@@ -88,6 +89,7 @@ class CarCollisionDetector:
         self.max_3d_contact_dist = max_3d_contact_dist
         self.min_impact_speed_kmh = min_impact_speed_kmh
         self.event_linger_frames = event_linger_frames
+        self.min_event_frames = min_event_frames
         # Classes considered vehicles: 2: car, 3: motorcycle, 5: bus, 7: truck
         self.vehicle_classes = vehicle_classes or {1, 2, 3, 5, 7}
 
@@ -124,10 +126,13 @@ class CarCollisionDetector:
         if current_time_sec is None:
             current_time_sec = frame_id / max(1.0, self.fps)
 
-        # Filter active vehicle tracks
+        # Filter confirmed vehicle tracks actively updated in this frame (exclude coasting ghosts)
         vehicle_tracks = [
             t for t in tracks
-            if t.get("class_id", 2) in self.vehicle_classes and t.get("status", 1) in (1, 2)
+            if t.get("class_id", 2) in self.vehicle_classes
+            and t.get("status", 1) == 1
+            and t.get("time_since_update", 0) == 0
+            and t.get("hits", 3) >= 2
         ]
 
         active_contact_pairs: Set[Tuple[int, int]] = set()
@@ -153,75 +158,98 @@ class CarCollisionDetector:
                 dz = posA[2] - posB[2]
                 dist_3d = np.sqrt(dx * dx + dy * dy + dz * dz)
 
-                # Physical contact criteria: 2D bounding envelope overlap with depth match, or close 3D surface proximity
-                in_contact = (iou_2d > self.contact_iou_thresh and depth_delta < self.max_depth_delta) or (dist_3d < 1.6)
+                # 3. Suppress duplicate/nested detections of the same physical vehicle
+                # (e.g. YOLO classifying the same vehicle as both 'car' and 'truck')
+                boxA, boxB = tA["bbox"], tB["bbox"]
+                center_dist_2d = np.hypot(
+                    ((boxA[0] + boxA[2]) - (boxB[0] + boxB[2])) * 0.5,
+                    ((boxA[1] + boxA[3]) - (boxB[1] + boxB[3])) * 0.5,
+                )
+                if (iou_2d > 0.65 and center_dist_2d < 30.0) or (iou_2d > 0.85 and dist_3d < 1.0):
+                    continue
+
+                velA = tA.get("velocity_3d", (0.0, 0.0, 0.0))
+                velB = tB.get("velocity_3d", (0.0, 0.0, 0.0))
+                rv = np.array(velA) - np.array(velB)
+                rel_speed_kmh = float(np.linalg.norm(rv) * 3.6)
+
+                accA = float(np.linalg.norm(tA.get("acceleration_3d", (0.0, 0.0, 0.0))))
+                accB = float(np.linalg.norm(tB.get("acceleration_3d", (0.0, 0.0, 0.0))))
+
+                # True physical crash signature:
+                # - Physical contact requires actual 2D bounding envelope overlap AND matching 3D depth
+                # - Plus impact dynamics: severe deceleration impulse (acc >= 4.5 m/s^2),
+                #   OR high relative impact closing speed (rel_speed >= 15 km/h with overlap),
+                #   OR heavy structural interpenetration (iou_2d >= 0.40)
+                is_in_active_event = pair_key in self.active_events
+
+                if is_in_active_event:
+                    # Linger/sustain ongoing collision until vehicles separate
+                    in_contact = (iou_2d >= 0.10 and depth_delta <= 2.2)
+                else:
+                    contact_geometry = (iou_2d >= self.contact_iou_thresh and depth_delta <= self.max_depth_delta)
+                    has_impact_kinetics = (
+                        (rel_speed_kmh >= 15.0 and iou_2d >= 0.22) or
+                        (accA >= 4.5 or accB >= 4.5) or
+                        (iou_2d >= 0.40 and depth_delta <= 1.2)
+                    )
+                    in_contact = contact_geometry and has_impact_kinetics
 
                 if in_contact:
-                    # Check relative closing kinematics or post-impact kinetic transfer
-                    velA = tA.get("velocity_3d", (0.0, 0.0, 0.0))
-                    velB = tB.get("velocity_3d", (0.0, 0.0, 0.0))
-                    rv = np.array(velA) - np.array(velB)
-                    rel_speed_kmh = float(np.linalg.norm(rv) * 3.6)
+                    active_contact_pairs.add(pair_key)
+                    self._last_contact_frame[pair_key] = frame_id
 
-                    accA = np.linalg.norm(tA.get("acceleration_3d", (0.0, 0.0, 0.0)))
-                    accB = np.linalg.norm(tB.get("acceleration_3d", (0.0, 0.0, 0.0)))
+                    # Union bounding box for collision zone
+                    bA, bB = tA["bbox"], tB["bbox"]
+                    contact_bbox = [
+                        min(bA[0], bB[0]), min(bA[1], bB[1]),
+                        max(bA[2], bB[2]), max(bA[3], bB[3])
+                    ]
+                    loc_3d = (
+                        (posA[0] + posB[0]) * 0.5,
+                        (posA[1] + posB[1]) * 0.5,
+                        (posA[2] + posB[2]) * 0.5,
+                    )
+                    severity = float(np.clip(0.5 + (rel_speed_kmh / 40.0) + (iou_2d * 0.5), 0.5, 1.0))
 
-                    # Physical impact criteria: closing speed, deceleration spike, or heavy physical interpenetration
-                    if rel_speed_kmh > self.min_impact_speed_kmh or accA > 3.0 or accB > 3.0 or iou_2d > 0.12 or (pair_key in self.active_events):
-                        active_contact_pairs.add(pair_key)
-                        self._last_contact_frame[pair_key] = frame_id
-
-                        # Union bounding box for collision zone
-                        bA, bB = tA["bbox"], tB["bbox"]
-                        contact_bbox = [
-                            min(bA[0], bB[0]), min(bA[1], bB[1]),
-                            max(bA[2], bB[2]), max(bA[3], bB[3])
-                        ]
-                        loc_3d = (
-                            (posA[0] + posB[0]) * 0.5,
-                            (posA[1] + posB[1]) * 0.5,
-                            (posA[2] + posB[2]) * 0.5,
+                    if pair_key not in self.active_events:
+                        # Start new collision event
+                        event = CollisionEvent(
+                            event_id=self.next_event_id,
+                            car_a_id=pair_key[0],
+                            car_b_id=pair_key[1],
+                            start_frame=frame_id,
+                            end_frame=frame_id,
+                            peak_impact_frame=frame_id,
+                            start_time_sec=current_time_sec,
+                            end_time_sec=current_time_sec,
+                            impact_time_sec=current_time_sec,
+                            start_timestamp=format_timestamp(current_time_sec),
+                            end_timestamp=format_timestamp(current_time_sec),
+                            impact_timestamp=format_timestamp(current_time_sec),
+                            impact_speed_kmh=rel_speed_kmh,
+                            severity=severity,
+                            location_3d=loc_3d,
+                            bbox_contact=contact_bbox,
                         )
-                        severity = float(np.clip(0.5 + (rel_speed_kmh / 40.0) + (iou_2d * 0.5), 0.5, 1.0))
+                        self.next_event_id += 1
+                        self.active_events[pair_key] = event
+                    else:
+                        # Update existing event episode
+                        event = self.active_events[pair_key]
+                        event.end_frame = frame_id
+                        event.end_time_sec = current_time_sec
+                        event.end_timestamp = format_timestamp(current_time_sec)
+                        event.bbox_contact = contact_bbox
+                        event.location_3d = loc_3d
 
-                        if pair_key not in self.active_events:
-                            # Start new collision event
-                            event = CollisionEvent(
-                                event_id=self.next_event_id,
-                                car_a_id=pair_key[0],
-                                car_b_id=pair_key[1],
-                                start_frame=frame_id,
-                                end_frame=frame_id,
-                                peak_impact_frame=frame_id,
-                                start_time_sec=current_time_sec,
-                                end_time_sec=current_time_sec,
-                                impact_time_sec=current_time_sec,
-                                start_timestamp=format_timestamp(current_time_sec),
-                                end_timestamp=format_timestamp(current_time_sec),
-                                impact_timestamp=format_timestamp(current_time_sec),
-                                impact_speed_kmh=rel_speed_kmh,
-                                severity=severity,
-                                location_3d=loc_3d,
-                                bbox_contact=contact_bbox,
-                            )
-                            self.next_event_id += 1
-                            self.active_events[pair_key] = event
-                        else:
-                            # Update existing event episode
-                            event = self.active_events[pair_key]
-                            event.end_frame = frame_id
-                            event.end_time_sec = current_time_sec
-                            event.end_timestamp = format_timestamp(current_time_sec)
-                            event.bbox_contact = contact_bbox
-                            event.location_3d = loc_3d
-
-                            # Track peak impact instant
-                            if rel_speed_kmh > event.impact_speed_kmh or severity > event.severity:
-                                event.peak_impact_frame = frame_id
-                                event.impact_time_sec = current_time_sec
-                                event.impact_timestamp = format_timestamp(current_time_sec)
-                                event.impact_speed_kmh = max(event.impact_speed_kmh, rel_speed_kmh)
-                                event.severity = max(event.severity, severity)
+                        # Track peak impact instant
+                        if rel_speed_kmh > event.impact_speed_kmh or severity > event.severity:
+                            event.peak_impact_frame = frame_id
+                            event.impact_time_sec = current_time_sec
+                            event.impact_timestamp = format_timestamp(current_time_sec)
+                            event.impact_speed_kmh = max(event.impact_speed_kmh, rel_speed_kmh)
+                            event.severity = max(event.severity, severity)
 
         # Check for expired/resolved events (no contact for > linger_frames)
         for pair_key in list(self.active_events.keys()):
@@ -229,7 +257,8 @@ class CarCollisionDetector:
             if frame_id - last_f > self.event_linger_frames:
                 event = self.active_events.pop(pair_key)
                 event.resolved = True
-                self.completed_events.append(event)
+                if (event.end_frame - event.start_frame + 1) >= self.min_event_frames:
+                    self.completed_events.append(event)
 
         return list(self.active_events.values())
 
@@ -237,7 +266,8 @@ class CarCollisionDetector:
         """Finalize all remaining active collision events at end of video."""
         for pair_key, event in self.active_events.items():
             event.resolved = True
-            self.completed_events.append(event)
+            if (event.end_frame - event.start_frame + 1) >= self.min_event_frames:
+                self.completed_events.append(event)
         self.active_events.clear()
         # Sort chronologically by impact timestamp
         self.completed_events.sort(key=lambda e: e.start_time_sec)

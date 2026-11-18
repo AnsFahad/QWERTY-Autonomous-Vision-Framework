@@ -45,6 +45,7 @@ Makefile
 *.mp4
 *.avi
 collisions.json
+output/
 
 # IDE
 .vscode/
