@@ -5,6 +5,7 @@ from __future__ import annotations
 import threading
 import time
 from collections import deque
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -19,7 +20,7 @@ class FakeVLM:
         self.available = True
         self.last_error: str | None = None
         self.delay = 0.0
-        self.requests: list[dict[str, Any]] = []
+        self.requests: list[SimpleNamespace] = []
         self._queue: deque[Any] = deque()
         self._always: VLMResult | None = None
         self._lock = threading.Lock()
@@ -34,7 +35,7 @@ class FakeVLM:
 
     def ask(self, system, text, images, schema, effort, timeout_sec, lane, wait_sec=0.0) -> VLMResult:
         with self._lock:
-            self.requests.append(dict(system=system, text=text, images=len(images), schema=schema,
+            self.requests.append(SimpleNamespace(system=system, text=text, images=len(images), schema=schema,
                                       effort=effort, lane=lane))
             self._calls[lane] += 1
             item = self._queue.popleft() if self._queue else self._always
