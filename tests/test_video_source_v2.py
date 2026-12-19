@@ -202,3 +202,17 @@ def test_close_stops_live_grabber():
     next(it)
     src.close()
     assert src._thread is None or not src._thread.is_alive()
+
+
+def test_stream_credentials_are_masked_in_errors_and_logs(caplog):
+    url = "rtsp://admin:s3cr@t-pw@camera.example/stream"
+    with pytest.raises(VideoOpenError) as err:
+        VideoSource(url, capture_factory=lambda s: FakeCap(opened=False))
+    assert "s3cr" not in str(err.value) and "camera.example/stream" in str(err.value)
+
+    opened = []
+    src = VideoSource(url, reconnect_backoff_sec=0,
+                      capture_factory=lambda s: opened.append(s) or FakeCap(n=2, opened=len(opened) == 1))
+    list(src)
+    assert "reconnecting to rtsp://***@camera.example/stream" in caplog.text and "s3cr" not in caplog.text
+    assert opened[0] == url  # the capture itself still gets the credentials

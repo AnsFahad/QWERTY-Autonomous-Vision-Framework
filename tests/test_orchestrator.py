@@ -295,14 +295,15 @@ def test_synthetic_collision_single_incident_offline(tmp_path):
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason="dashcam collision rule fires on overlapping tracked cars; "
-                                       "the rule rework fixes it")
-def test_normal_traffic_has_no_collision(tmp_path):
+@pytest.mark.parametrize("tracker", ["bytetrack", "historical_iou"])
+@pytest.mark.parametrize("camera_mode", ["dashcam", "cctv"])
+def test_normal_traffic_has_no_collision(tmp_path, camera_mode, tracker):
     video = Path("assets/realtime.mp4")
     if not video.exists():
         pytest.skip("assets/realtime.mp4 not present")
-    res = run_search(SearchRequest(video=str(video), prompt="car collision", max_frames=300),
-                     cfg(tmp_path, local_only=True))
+    c = cfg(tmp_path, local_only=True)
+    c.fast.camera_mode, c.fast.tracker = camera_mode, tracker
+    res = run_search(SearchRequest(video=str(video), prompt="car collision", max_frames=300), c)
     print("\nincidents:", [(i.verdict.mode, i.verdict.anomaly_type, i.start_sec) for i in res.incidents])
     print("stage_ms:", res.summary["stage_ms"], "avg_fps:", res.summary["avg_fps"])
     assert [i for i in res.incidents if i.verdict.anomaly_type == "collision"] == []

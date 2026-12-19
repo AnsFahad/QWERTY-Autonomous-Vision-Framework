@@ -168,6 +168,13 @@ def test_candidate_ids_are_unique():
     assert ga[0].candidate_id != gb[0].candidate_id
 
 
+def test_rules_use_the_configured_depth_range():
+    cfg = SearchConfig()
+    cfg.base.depth.max_depth = 100.0
+    fp, _, _ = make(collision_script(), cfg=cfg)
+    assert fp.rules.max_depth_m == 100.0
+
+
 def test_configure_required():
     fp = FastPath(SearchConfig(), collision_plan(), {}, FakePerception([]), lambda c: None, lambda u: None)
     with pytest.raises(RuntimeError):

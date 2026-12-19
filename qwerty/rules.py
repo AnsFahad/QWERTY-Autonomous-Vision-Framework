@@ -49,6 +49,7 @@ ABANDON_STILL_FRACTION = 0.15
 ABANDON_OWNER_RADIUS = 2.0
 MEDIAN_WINDOW_SEC = 0.5
 
+SATURATED_DEPTH_SHARE = 0.9  # dashcam collisions: share of the depth range from which a depth is clipped
 CCTV_CONTACT_IOU = 0.18
 CCTV_SUSTAIN_IOU = 0.10
 CCTV_CLOSING_BH_PER_SEC = 1.0
@@ -118,12 +119,13 @@ def _median_centre(entries: list[tuple[float, list[float]]]) -> tuple[float, flo
 
 class RuleEngine:
     def __init__(self, plan: DetectionPlan, zones: dict[str, list[tuple[float, float]]], fps: float,
-                 frame_size: tuple[int, int], camera_mode: str) -> None:
+                 frame_size: tuple[int, int], camera_mode: str, max_depth_m: float = 60.0) -> None:
         self.plan = plan
         self.zones = {k: [tuple(p) for p in v] for k, v in zones.items()}
         self.fps = float(fps) if fps and fps > 0 else 30.0
         self.width, self.height = frame_size
         self.camera_mode = camera_mode
+        self.max_depth_m = float(max_depth_m)
         self.rules: list[FastRule] = list(plan.fast_rules)
         classes = list(plan.yolo_classes)
 
@@ -346,6 +348,9 @@ class RuleEngine:
                     continue
                 pair = [by_id[i] for i in (ev.car_a_id, ev.car_b_id) if i in by_id]
                 if len(pair) != 2:
+                    continue
+                # A depth at the range limit is not a measurement, so "equal depth" means nothing there.
+                if any(float(tr.get("depth", 0.0)) >= SATURATED_DEPTH_SHARE * self.max_depth_m for tr in pair):
                     continue
                 out.append(self._hit(idx, r, pair, f"impact {ev.impact_speed_kmh:.1f} km/h",
                                      bbox=ev.bbox_contact))

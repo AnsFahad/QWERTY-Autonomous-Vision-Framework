@@ -9,6 +9,7 @@ instead of falling behind; lost connections are retried with back-off.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -38,6 +39,11 @@ class VideoOpenError(RuntimeError):
     """The video source could not be opened or its first frame could not be read."""
 
 
+def mask_url(text: str) -> str:
+    """`text` with the user name and password of any URL in it replaced by ***."""
+    return re.sub(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s'\"]*@", r"\1***@", text)
+
+
 def _wall_clock() -> str:
     return datetime.now().astimezone().isoformat(timespec="milliseconds")
 
@@ -55,14 +61,14 @@ class VideoSource:
 
         self._cap = self._factory(source)
         if self._cap is None or not self._cap.isOpened():
-            raise VideoOpenError(f"cannot open video source: {source!r}")
+            raise VideoOpenError(mask_url(f"cannot open video source: {source!r}"))
         meta_fps = float(self._cap.get(cv2.CAP_PROP_FPS) or 0.0)
         self.src_fps = meta_fps if meta_fps > MIN_VALID_FPS else DEFAULT_FPS
 
         ok, frame = self._cap.read()
         if not ok or frame is None:
             self._cap.release()
-            raise VideoOpenError(f"cannot read the first frame of: {source!r}")
+            raise VideoOpenError(mask_url(f"cannot read the first frame of: {source!r}"))
         self.height, self.width = frame.shape[:2]
 
         if self.is_live:
@@ -129,7 +135,8 @@ class VideoSource:
                 return False
             if self.reconnect_backoff_sec:
                 self._stop.wait(self.reconnect_backoff_sec * attempt)
-            log.warning("reconnecting to %s (attempt %d/%d)", self.source, attempt, self.reconnect_attempts)
+            log.warning("reconnecting to %s (attempt %d/%d)", mask_url(str(self.source)), attempt,
+                        self.reconnect_attempts)
             try:
                 cap = self._factory(self.source)
             except Exception:  # noqa: BLE001

@@ -102,7 +102,8 @@ class FastPath:
     def configure(self, width: int, height: int, fps: float) -> None:
         mode = self.cfg.fast.camera_mode
         self.perception.configure(width, height, fps)
-        self.rules = RuleEngine(self.plan, self.zones, fps, (width, height), mode)
+        self.rules = RuleEngine(self.plan, self.zones, fps, (width, height), mode,
+                                max_depth_m=self.cfg.base.depth.max_depth)
         self.episodes = EpisodeTracker(self.cfg.fast, fps, mode)
         self._recent.clear()
         self._pending.clear()
