@@ -1,0 +1,190 @@
+"""Files, webcams and streams as a sequence of frames with exact timestamps.
+
+Files: each processed frame is stamped with its container start time (CAP_PROP_POS_MSEC read after
+decoding), and every `stride`-th source frame is decoded so the loop runs near `process_fps`.
+Live sources: a grabber thread keeps only the newest frame, so a slow consumer drops backlog
+instead of falling behind; lost connections are retried with back-off.
+"""
+
+from __future__ import annotations
+
+import logging
+import threading
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Callable, Iterator
+
+import cv2
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+LIVE_PREFIXES = ("rtsp://", "rtsps://", "http://", "https://")
+DEFAULT_FPS = 30.0
+MIN_VALID_FPS = 5.0
+
+
+@dataclass
+class TimedFrame:
+    frame: np.ndarray
+    t_sec: float
+    frame_idx: int
+    wall_clock: str | None = None
+    orig_size: tuple[int, int] | None = None
+
+
+class VideoOpenError(RuntimeError):
+    """The video source could not be opened or its first frame could not be read."""
+
+
+def _wall_clock() -> str:
+    return datetime.now().astimezone().isoformat(timespec="milliseconds")
+
+
+class VideoSource:
+    def __init__(self, source: str | int, process_fps: float | None = 30.0, reconnect_attempts: int = 5,
+                 reconnect_backoff_sec: float = 2.0,
+                 capture_factory: Callable[..., cv2.VideoCapture] = cv2.VideoCapture) -> None:
+        self.source = source
+        self.is_live = isinstance(source, int) or str(source).lower().startswith(LIVE_PREFIXES)
+        self.reconnect_attempts = reconnect_attempts
+        self.reconnect_backoff_sec = reconnect_backoff_sec
+        self._factory = capture_factory
+        self.drops = 0
+
+        self._cap = self._factory(source)
+        if self._cap is None or not self._cap.isOpened():
+            raise VideoOpenError(f"cannot open video source: {source!r}")
+        meta_fps = float(self._cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        self.src_fps = meta_fps if meta_fps > MIN_VALID_FPS else DEFAULT_FPS
+
+        ok, frame = self._cap.read()
+        if not ok or frame is None:
+            self._cap.release()
+            raise VideoOpenError(f"cannot read the first frame of: {source!r}")
+        self.height, self.width = frame.shape[:2]
+
+        if self.is_live:
+            self.stride = 1
+            self.total_frames: int | None = None
+        else:
+            self.stride = max(1, round(self.src_fps / process_fps)) if process_fps else 1
+            count = float(self._cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0)
+            self.total_frames = int(count) if count > 0 else None
+        self.process_fps = self.src_fps / self.stride
+
+        self._first = (frame, float(self._cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0))
+        self._start = time.monotonic()
+        self._stop = threading.Event()
+        self._cond = threading.Condition()
+        self._latest: tuple[np.ndarray, float, str, int] | None = None
+        self._ended = False
+        self._thread: threading.Thread | None = None
+
+    # ------------------------------------------------------------------ files
+
+    def _iter_file(self) -> Iterator[TimedFrame]:
+        frame, pos_ms = self._first
+        idx = 0
+        t0 = 0.0
+        use_index = False
+        last_t = -1.0
+        while not self._stop.is_set():
+            t = pos_ms / 1000.0
+            if idx == 0:
+                t0 = t if t > 0.5 / self.src_fps else 0.0
+                t_sec = t - t0 if t > 0 else 0.0
+            else:
+                if not use_index and (pos_ms <= 0 or t - t0 <= last_t):
+                    use_index = True
+                t_sec = idx / self.src_fps if use_index else t - t0
+            last_t = t_sec
+            yield TimedFrame(frame, t_sec, idx)
+
+            for _ in range(self.stride - 1):
+                if not self._cap.grab():
+                    return
+                idx += 1
+            ok, frame = self._cap.read()
+            if not ok or frame is None:
+                return
+            idx += 1
+            pos_ms = float(self._cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+
+    # ------------------------------------------------------------------- live
+
+    def _publish(self, frame: np.ndarray, seq: int) -> None:
+        with self._cond:
+            self._latest = (frame, time.monotonic() - self._start, _wall_clock(), seq)
+            self._cond.notify_all()
+
+    def _reconnect(self) -> bool:
+        try:
+            self._cap.release()
+        except Exception:  # noqa: BLE001
+            pass
+        for attempt in range(1, self.reconnect_attempts + 1):
+            if self._stop.is_set():
+                return False
+            if self.reconnect_backoff_sec:
+                self._stop.wait(self.reconnect_backoff_sec * attempt)
+            log.warning("reconnecting to %s (attempt %d/%d)", self.source, attempt, self.reconnect_attempts)
+            try:
+                cap = self._factory(self.source)
+            except Exception:  # noqa: BLE001
+                continue
+            if cap is not None and cap.isOpened():
+                self._cap = cap
+                return True
+        return False
+
+    def _grab_loop(self) -> None:
+        seq = 0
+        self._publish(self._first[0], seq)
+        try:
+            while not self._stop.is_set():
+                ok, frame = self._cap.read()
+                if not ok or frame is None:
+                    if self._reconnect():
+                        continue
+                    break
+                seq += 1
+                self._publish(frame, seq)
+        finally:
+            with self._cond:
+                self._ended = True
+                self._cond.notify_all()
+
+    def _iter_live(self) -> Iterator[TimedFrame]:
+        self._thread = threading.Thread(target=self._grab_loop, name="video-grabber", daemon=True)
+        self._thread.start()
+        last_seq = -1
+        while not self._stop.is_set():
+            with self._cond:
+                while not self._ended and (self._latest is None or self._latest[3] == last_seq):
+                    self._cond.wait(0.5)
+                    if self._stop.is_set():
+                        return
+                if self._latest is None or self._latest[3] == last_seq:
+                    return  # ended with nothing new
+                frame, t_sec, wall, seq = self._latest
+            self.drops += seq - last_seq - 1
+            last_seq = seq
+            yield TimedFrame(frame, t_sec, seq, wall_clock=wall)
+
+    # ----------------------------------------------------------------- public
+
+    def __iter__(self) -> Iterator[TimedFrame]:
+        return self._iter_live() if self.is_live else self._iter_file()
+
+    def close(self) -> None:
+        self._stop.set()
+        with self._cond:
+            self._cond.notify_all()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+        try:
+            self._cap.release()
+        except Exception:  # noqa: BLE001
+            pass
