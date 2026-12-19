@@ -1,0 +1,245 @@
+"""Incident log: episodes, buffered updates, cross-mode merge, reports."""
+
+import csv
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from qwerty.fast_path import Candidate, EpisodeUpdate
+from qwerty.incidents import IncidentLog
+from qwerty.schemas import Incident, IncidentVerdict
+from qwerty.semantic_jobs import VerifiedResult
+from qwerty.video_source import TimedFrame
+
+_next = iter(range(1, 10_000))
+
+
+def frame(t, i=0):
+    return TimedFrame(np.full((48, 64, 3), 100, np.uint8), t, i)
+
+
+def result(mode="fast_rule", label="collision", tracks=(1, 2), t=5.0, start=None, end=None, conf=0.9,
+           severity="high", status="vlm_verified", anomaly=True, rejected=False, key=None, strip_n=3,
+           similarity=None, error=None):
+    if key is None:
+        key = {"fast_rule": lambda: ("fast_rule", 0, tuple(tracks)), "visual_match": lambda: ("visual_match", tracks[0]),
+               "semantic_action": lambda: ("semantic_action", label)}[mode]()
+    strip = [frame(t - 0.5 + 0.5 * k, k) for k in range(strip_n)]
+    c = Candidate(candidate_id=next(_next), mode=mode, anomaly_type=label, track_ids=tuple(tracks), episode_key=key,
+                  t_sec=t, start_sec=t if start is None else start, end_sec=end, frame_idx=int(t * 30),
+                  bbox=[10.0, 10.0, 30.0, 30.0], detail="d", strip=strip, similarity=similarity)
+    v = IncidentVerdict(is_anomaly=anomaly, mode=mode, anomaly_type=label, severity=severity, confidence=conf,
+                        reasoning="r", evidence_timestamp="00:05.000", verification_status=status)
+    return VerifiedResult(c, v, np.zeros((20, 20, 3), np.uint8), rejected, error)
+
+
+def log(tmp_path, gap=2.0, sem_gap=3.0):
+    return IncidentLog(tmp_path, gap, sem_gap)
+
+
+def lines(path):
+    return [json.loads(x) for x in Path(path).read_text().splitlines() if x.strip()]
+
+
+def test_merges_close_hits_into_one_episode(tmp_path):
+    L = log(tmp_path)
+    for t in (4.8, 5.3, 6.4):
+        L.add(result(t=t))
+    incs = L.finalise()
+    assert len(incs) == 1 and isinstance(incs[0], Incident)
+    assert incs[0].start_sec == 4.8 and incs[0].end_sec == 6.4
+    assert incs[0].start_timestamp == "00:04.800" and incs[0].end_timestamp == "00:06.400"
+
+
+def test_far_hits_are_separate_episodes(tmp_path):
+    L = log(tmp_path)
+    L.add(result(t=1.0))
+    L.on_episode(EpisodeUpdate(("fast_rule", 0, (1, 2)), "exit", 1.2))
+    L.add(result(t=9.0))
+    incs = L.finalise()
+    assert [(i.incident_id, i.start_sec) for i in incs] == [(1, 1.0), (2, 9.0)]
+
+
+def test_updates_extend_end(tmp_path):
+    L = log(tmp_path)
+    L.add(result(t=3.0))
+    key = ("fast_rule", 0, (1, 2))
+    for t in np.arange(3.5, 9.01, 0.5):
+        L.on_episode(EpisodeUpdate(key, "update", float(t)))
+    L.on_episode(EpisodeUpdate(key, "exit", 9.0))
+    incs = L.finalise()
+    assert len(incs) == 1 and incs[0].start_sec == 3.0 and incs[0].end_sec == 9.0
+
+
+def test_update_before_verification_buffered(tmp_path):
+    L = log(tmp_path)
+    key = ("fast_rule", 0, (1, 2))
+    L.on_episode(EpisodeUpdate(key, "update", 4.0))
+    L.on_episode(EpisodeUpdate(key, "update", 7.5))
+    L.on_episode(EpisodeUpdate(key, "exit", 7.5))
+    assert L.finalise() == []  # updates without a verified candidate report nothing
+    L2 = log(tmp_path / "b")
+    L2.on_episode(EpisodeUpdate(key, "update", 4.0))
+    L2.on_episode(EpisodeUpdate(key, "update", 7.5))
+    L2.add(result(t=3.0))
+    incs = L2.finalise()
+    assert len(incs) == 1 and incs[0].end_sec == 7.5
+
+
+def test_rejected_drops_buffered_updates(tmp_path):
+    L = log(tmp_path)
+    key = ("fast_rule", 0, (1, 2))
+    L.on_episode(EpisodeUpdate(key, "update", 4.0))
+    L.add(result(t=3.0, anomaly=False, rejected=True))
+    assert L.finalise() == [] and L._pending == {}
+
+
+def test_cross_mode_merge(tmp_path):
+    L = log(tmp_path)
+    L.add(result(mode="fast_rule", label="collision", tracks=(1, 2), t=4.6, conf=0.9))
+    L.on_episode(EpisodeUpdate(("fast_rule", 0, (1, 2)), "exit", 5.5))
+    L.add(result(mode="semantic_action", label="Collision", tracks=(), t=5.0, start=4.0, end=6.0, conf=0.8,
+                 strip_n=4))
+    incs = L.finalise()
+    assert len(incs) == 1
+    i = incs[0]
+    assert i.also_detected_by == ["semantic_action"] and i.verdict.mode == "fast_rule"
+    assert i.start_sec == 4.0 and i.end_sec == 6.0 and i.track_ids == [1, 2]
+
+
+def test_cross_mode_needs_same_type_and_tracks(tmp_path):
+    L = log(tmp_path)
+    L.add(result(mode="fast_rule", label="collision", tracks=(1, 2), t=4.6))
+    L.add(result(mode="visual_match", label="visual_match", tracks=(1,), t=4.8))
+    L.add(result(mode="semantic_action", label="fight", tracks=(), t=5.0))
+    assert len(L.finalise()) == 3
+
+
+def test_cross_mode_needs_shared_track(tmp_path):
+    L = log(tmp_path)
+    L.add(result(mode="fast_rule", label="visual_match", tracks=(1, 2), t=4.6))
+    L.add(result(mode="visual_match", label="visual_match", tracks=(7,), t=4.8))
+    assert len(L.finalise()) == 2
+    L2 = log(tmp_path / "b")
+    L2.add(result(mode="fast_rule", label="visual_match", tracks=(1, 2), t=4.6))
+    L2.add(result(mode="visual_match", label="visual_match", tracks=(1,), t=4.8))
+    assert len(L2.finalise()) == 1
+
+
+def test_unverified_loses_to_verified_in_merge(tmp_path):
+    L = log(tmp_path)
+    L.add(result(mode="fast_rule", label="collision", t=5.0, conf=0.5, severity="medium",
+                 status="unverified_deterministic_fallback"))
+    L.add(result(mode="semantic_action", label="collision", tracks=(), t=5.2, conf=0.4, strip_n=4))
+    i = L.finalise()[0]
+    assert i.verdict.verification_status == "vlm_verified" and i.verdict.mode == "semantic_action"
+    assert i.also_detected_by == ["fast_rule"]
+
+
+def test_semantic_scans_merge_at_interval(tmp_path):
+    L = log(tmp_path, gap=2.0, sem_gap=1.5 * 2.0)
+    for t in (10.0, 12.03, 14.06):
+        L.add(result(mode="semantic_action", label="fight", tracks=(), t=t, strip_n=4))
+    incs = L.finalise()
+    assert len(incs) == 1 and incs[0].start_sec == 10.0 and incs[0].end_sec == 14.06
+    L2 = log(tmp_path / "b", gap=2.0, sem_gap=3.0)
+    for t in (10.0, 14.0):
+        L2.add(result(mode="semantic_action", label="fight", tracks=(), t=t, strip_n=4))
+    assert len(L2.finalise()) == 2
+
+
+def test_peak_is_highest_confidence_times_severity(tmp_path):
+    L = log(tmp_path)
+    L.add(result(t=5.0, conf=0.9, severity="low"))
+    L.add(result(t=5.5, conf=0.6, severity="critical"))
+    L.add(result(t=6.0, conf=0.95, severity="medium"))
+    i = L.finalise()[0]
+    assert i.peak_sec == 5.5 and i.verdict.severity == "critical" and i.peak_timestamp == "00:05.500"
+
+
+def test_rejected_go_to_rejected_jsonl(tmp_path):
+    L = log(tmp_path)
+    L.add(result(t=5.0, anomaly=False, rejected=True))
+    assert L.finalise() == []
+    rows = lines(tmp_path / "rejected.jsonl")
+    assert len(rows) == 1 and rows[0]["mode"] == "fast_rule" and rows[0]["verdict"]["is_anomaly"] is False
+    assert rows[0]["track_ids"] == [1, 2] and rows[0]["timestamp"] == "00:05.000"
+
+
+def test_snapshots_written_when_episode_opens(tmp_path):
+    L = log(tmp_path)
+    L.add(result(t=5.0))
+    L.add(result(mode="visual_match", label="visual_match", tracks=(7,), t=8.0, strip_n=1, similarity=0.8))
+    incs = L.finalise()
+    rule, match = incs
+    assert [Path(p).name for p in rule.snapshot_paths] == ["1_before.jpg", "1_during.jpg", "1_after.jpg"]
+    assert [Path(p).name for p in match.snapshot_paths] == ["2_during.jpg"] and match.similarity == 0.8
+    for i in incs:
+        assert all((tmp_path / p).is_file() for p in i.snapshot_paths)
+        assert i.montage_path and (tmp_path / i.montage_path).is_file()
+    assert not any(p.name.startswith("ep") for p in (tmp_path / "snapshots").iterdir())
+
+
+def test_incidents_jsonl_written_on_close(tmp_path):
+    L = log(tmp_path)
+    key = ("fast_rule", 0, (1, 2))
+    L.add(result(t=1.0))
+    L.on_episode(EpisodeUpdate(key, "exit", 1.5))
+    assert not (tmp_path / "incidents.jsonl").exists() or lines(tmp_path / "incidents.jsonl") == []
+    L.add(result(mode="semantic_action", label="fight", tracks=(), t=6.0, strip_n=4))  # time moves past the gap
+    rows = lines(tmp_path / "incidents.jsonl")
+    assert len(rows) == 1 and rows[0]["start_sec"] == 1.0 and rows[0]["end_sec"] == 1.5
+    L.finalise()
+    assert len(lines(tmp_path / "incidents.jsonl")) == 2
+
+
+def test_reports_written(tmp_path):
+    L = log(tmp_path)
+    L.add(result(t=5.0))
+    incs = L.finalise()
+    L.write_reports({"frames": 10, "interrupted": False})
+    for name in ("incidents.json", "incidents.csv", "incidents.jsonl", "summary.json"):
+        assert (tmp_path / name).is_file(), name
+    with open(tmp_path / "incidents.csv", newline="") as f:
+        rows = list(csv.DictReader(f))
+    assert "start_timestamp" in rows[0] and rows[0]["anomaly_type"] == "collision" and len(rows) == 1
+    data = json.loads((tmp_path / "incidents.json").read_text())
+    assert data[0]["incident_id"] == incs[0].incident_id
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["frames"] == 10 and summary["incidents"] == 1 and summary["rejected"] == 0
+
+
+def test_csv_neutralises_formulas(tmp_path):
+    L = log(tmp_path)
+    r = result(t=5.0)
+    r.verdict = r.verdict.model_copy(update={"reasoning": "=HYPERLINK(\"http://x\")"})
+    L.add(r)
+    L.finalise()
+    L.write_reports({})
+    with open(tmp_path / "incidents.csv", newline="") as f:
+        row = next(csv.DictReader(f))
+    assert row["reasoning"].startswith("'=")
+
+
+def test_print_report(tmp_path, capsys):
+    L = log(tmp_path)
+    L.add(result(t=5.0))
+    L.finalise()
+    L.print_report()
+    out = capsys.readouterr().out
+    assert "collision" in out and "00:05.000" in out and "vlm_verified" in out
+    L2 = log(tmp_path / "b")
+    L2.finalise()
+    L2.print_report()
+    assert "No incidents" in capsys.readouterr().out
+
+
+def test_finalise_idempotent(tmp_path):
+    L = log(tmp_path)
+    L.add(result(t=5.0))
+    a = L.finalise()
+    b = L.finalise()
+    assert [i.incident_id for i in a] == [i.incident_id for i in b] == [1]
+    assert len(lines(tmp_path / "incidents.jsonl")) == 1
