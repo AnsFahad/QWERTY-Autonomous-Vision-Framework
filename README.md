@@ -211,6 +211,22 @@ python -m pytest tests/
 
 ---
 
+## Docker
+
+The image runs the `qwerty_search` command line by default. Weights, videos and run folders are mounted at run time; nothing private is baked into the image.
+
+```bash
+docker build -t qwerty:latest .
+
+# CLI (GPU; weights and video mounted read-only, results in ./runs)
+docker run --rm --gpus all -v "$PWD/runs:/app/runs" -v "$PWD/yolov8s-world.pt:/app/yolov8s-world.pt:ro" -v "$PWD/assets:/data:ro" qwerty:latest --video /data/realtime.mp4 --prompt "car collision" --local-only
+
+# API (host side bound to 127.0.0.1; a token is required whenever the port is published)
+docker run --rm --gpus all -p 127.0.0.1:8000:8000 -e QWERTY_API_TOKEN -v "$PWD/runs:/app/runs" --entrypoint uvicorn qwerty:latest qwerty.api.server:app --host 0.0.0.0 --port 8000
+```
+
+To let the container call the VLM, pass the key from your environment at run time (`-e ANTHROPIC_API_KEY`) or mount a signed-in `ant` profile directory. Never write a key into the Dockerfile or the image.
+
 ## Anomaly Detection Mathematics
 
 ### 1. Historical IoU Affinity Matrix
