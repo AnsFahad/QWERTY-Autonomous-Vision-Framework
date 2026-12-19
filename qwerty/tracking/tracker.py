@@ -2,11 +2,12 @@
 Trajectory Tracking Module for QWERTY Autonomous Vision Framework.
 Implements the Historical IoU State Tracking Algorithm.
 """
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Sequence, Tuple
 import numpy as np
 from collections import deque
 from qwerty.config import TrackerConfig, CameraConfig
 from qwerty.native_bridge import NativeTracker, has_native_engine
+from qwerty.tracking.kinematics import update_kinematics
 
 def compute_box_iou(box1: List[float], box2: List[float]) -> float:
     """Compute Intersection over Union between two [x1, y1, x2, y2] boxes."""
@@ -26,6 +27,17 @@ def compute_box_iou(box1: List[float], box2: List[float]) -> float:
     if union_area <= 1e-6:
         return 0.0
     return inter_area / union_area
+
+def historical_iou(boxes: Sequence[Sequence[float]], det_box: Sequence[float], decay: float, window: int) -> float:
+    """Best decayed IoU between `det_box` and the newest `window` boxes (`boxes` are newest first)."""
+    max_score = 0.0
+    weight = 1.0
+    for k in range(min(len(boxes), window)):
+        score = weight * compute_box_iou(boxes[k], det_box)
+        if score > max_score:
+            max_score = score
+        weight *= decay
+    return max_score
 
 class StandardSingleStepTracker:
     """
@@ -117,19 +129,8 @@ class HistoricalIoUTrackerPython:
         return (x, y, z)
 
     def compute_historical_iou(self, history: deque, det_box: List[float]) -> float:
-        if not history:
-            return 0.0
-        max_score = 0.0
-        decay = 1.0
-        window = min(len(history), self.config.history_window)
-        for k in range(window):
-            box = history[k]["bbox"]
-            iou = compute_box_iou(box, det_box)
-            score = decay * iou
-            if score > max_score:
-                max_score = score
-            decay *= self.config.historical_decay
-        return max_score
+        return historical_iou([h["bbox"] for h in history], det_box,
+                              self.config.historical_decay, self.config.history_window)
 
     def reset(self):
         self.tracks.clear()
@@ -185,32 +186,8 @@ class HistoricalIoUTrackerPython:
                 depth = det.get("depth", 10.0)
                 new_pos = self.unproject_to_3d(cx, cy, depth)
 
-                # Kinematic smoothing
-                old_pos = t["pos_3d"]
-                inst_vx = (new_pos[0] - old_pos[0]) / dt
-                inst_vy = (new_pos[1] - old_pos[1]) / dt
-                inst_vz = (new_pos[2] - old_pos[2]) / dt
-
-                alpha_v = 0.65
-                old_v = t["velocity_3d"]
-                smooth_vx = alpha_v * old_v[0] + (1.0 - alpha_v) * inst_vx
-                smooth_vy = alpha_v * old_v[1] + (1.0 - alpha_v) * inst_vy
-                smooth_vz = alpha_v * old_v[2] + (1.0 - alpha_v) * inst_vz
-
-                inst_ax = (smooth_vx - old_v[0]) / dt
-                inst_ay = (smooth_vy - old_v[1]) / dt
-                inst_az = (smooth_vz - old_v[2]) / dt
-
-                alpha_a = 0.70
-                old_a = t["acceleration_3d"]
-                smooth_ax = alpha_a * old_a[0] + (1.0 - alpha_a) * inst_ax
-                smooth_ay = alpha_a * old_a[1] + (1.0 - alpha_a) * inst_ay
-                smooth_az = alpha_a * old_a[2] + (1.0 - alpha_a) * inst_az
-
                 t["bbox"] = box
-                t["pos_3d"] = new_pos
-                t["velocity_3d"] = (smooth_vx, smooth_vy, smooth_vz)
-                t["acceleration_3d"] = (smooth_ax, smooth_ay, smooth_az)
+                update_kinematics(t, new_pos, dt)
                 t["hits"] += 1
                 t["hit_streak"] += 1
                 t["time_since_update"] = 0

@@ -1,0 +1,204 @@
+"""VideoSource: exact frame timestamps for files, stride, and the live grabber."""
+
+from __future__ import annotations
+
+import threading
+import time
+
+import cv2
+import numpy as np
+import pytest
+
+from qwerty.video_source import TimedFrame, VideoOpenError, VideoSource
+
+
+def make_clip(tmp_path, fps=25, n=30, size=(64, 48)):
+    path = tmp_path / "clip.mp4"
+    w = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
+    for k in range(n):
+        img = np.full((size[1], size[0], 3), (k * 8) % 255, np.uint8)
+        w.write(img)
+    w.release()
+    return path
+
+
+class FakeCap:
+    """Minimal cv2.VideoCapture stand-in. pos_ms(idx) gives POS_MSEC after frame idx was read or grabbed."""
+
+    def __init__(self, n=30, fps=30.0, pos_ms=None, prop_size=(64, 48), frame_size=(64, 48), opened=True,
+                 read_delay=0.0):
+        self.n, self.fps, self.opened, self.read_delay = n, fps, opened, read_delay
+        self.pos_ms = pos_ms or (lambda i: i * 1000.0 / fps)
+        self.prop_size, self.frame_size = prop_size, frame_size
+        self.idx = -1
+        self.decoded = 0
+
+    def isOpened(self):
+        return self.opened
+
+    def _advance(self):
+        if self.read_delay:
+            time.sleep(self.read_delay)
+        if self.idx + 1 >= self.n:
+            return False
+        self.idx += 1
+        return True
+
+    def read(self):
+        if not self._advance():
+            return False, None
+        self.decoded += 1
+        w, h = self.frame_size
+        return True, np.full((h, w, 3), self.idx % 255, np.uint8)
+
+    def grab(self):
+        return self._advance()
+
+    def get(self, prop):
+        if prop == cv2.CAP_PROP_FPS:
+            return self.fps
+        if prop == cv2.CAP_PROP_POS_MSEC:
+            return self.pos_ms(self.idx) if self.idx >= 0 else 0.0
+        if prop == cv2.CAP_PROP_FRAME_COUNT:
+            return float(self.n)
+        if prop == cv2.CAP_PROP_FRAME_WIDTH:
+            return float(self.prop_size[0])
+        if prop == cv2.CAP_PROP_FRAME_HEIGHT:
+            return float(self.prop_size[1])
+        return 0.0
+
+    def release(self):
+        self.opened = False
+
+
+@pytest.mark.parametrize("api", [cv2.CAP_FFMPEG, cv2.CAP_MSMF])
+def test_pos_msec_is_frame_start(tmp_path, api):
+    clip = make_clip(tmp_path, fps=25, n=30)
+    if not cv2.VideoCapture(str(clip), api).isOpened():
+        pytest.skip(f"backend {api} cannot open the test clip on this machine")
+    src = VideoSource(str(clip), process_fps=None, capture_factory=lambda s: cv2.VideoCapture(s, api))
+    assert [round(f.t_sec, 3) for f in src] == [round(k / 25, 3) for k in range(30)]
+
+
+def test_frames_are_timed_frames_with_index(tmp_path):
+    src = VideoSource(str(make_clip(tmp_path, fps=25, n=10)), process_fps=None)
+    frames = list(src)
+    assert all(isinstance(f, TimedFrame) for f in frames)
+    assert [f.frame_idx for f in frames] == list(range(10))
+    assert frames[0].wall_clock is None and frames[0].orig_size is None and not src.is_live
+    assert src.total_frames == 10 and src.stride == 1
+
+
+def test_timestamps_without_fps_metadata():
+    src = VideoSource("x.mp4", process_fps=None, capture_factory=lambda s: FakeCap(fps=0.0, pos_ms=lambda i: 0.0))
+    ts = [f.t_sec for f in src]
+    assert src.src_fps == 30.0
+    assert ts[3] == pytest.approx(0.1, abs=1e-6)
+
+
+def test_non_increasing_pos_falls_back_to_index():
+    src = VideoSource("x.mp4", process_fps=None,
+                      capture_factory=lambda s: FakeCap(fps=25.0, pos_ms=lambda i: 40.0 * min(i, 4)))
+    ts = [f.t_sec for f in src]
+    assert ts[4] == pytest.approx(4 / 25) and ts[6] == pytest.approx(6 / 25)
+    assert all(b > a for a, b in zip(ts, ts[1:]))
+
+
+def test_start_offset_removed():
+    src = VideoSource("x.mp4", process_fps=None,
+                      capture_factory=lambda s: FakeCap(fps=25.0, pos_ms=lambda i: 40.0 + i * 40.0))
+    ts = [f.t_sec for f in src]
+    assert ts[0] == 0.0 and ts[5] == pytest.approx(0.2)
+
+
+def test_small_start_value_kept():
+    src = VideoSource("x.mp4", process_fps=None,
+                      capture_factory=lambda s: FakeCap(fps=25.0, pos_ms=lambda i: 10.0 + i * 40.0))
+    assert [f.t_sec for f in src][1] == pytest.approx(0.05)
+
+
+def test_stride_keeps_exact_times():
+    caps = []
+
+    def factory(s):
+        caps.append(FakeCap(n=20, fps=59.94))
+        return caps[-1]
+
+    src = VideoSource("x.mp4", process_fps=30.0, capture_factory=factory)
+    frames = list(src)
+    assert src.stride == 2 and src.process_fps == pytest.approx(29.97)
+    assert [f.frame_idx for f in frames] == list(range(0, 20, 2))
+    assert frames[1].t_sec == pytest.approx(2 / 59.94, abs=1e-4)
+    assert caps[-1].decoded == 10  # skipped frames are grabbed, not decoded
+
+
+def test_unreadable_video_raises(tmp_path):
+    empty = tmp_path / "empty.mp4"
+    empty.write_bytes(b"")
+    with pytest.raises(VideoOpenError):
+        VideoSource(str(empty))
+
+
+def test_first_read_failure_raises():
+    with pytest.raises(VideoOpenError):
+        VideoSource("x.mp4", capture_factory=lambda s: FakeCap(n=0))
+
+
+def test_size_from_first_frame():
+    src = VideoSource("x.mp4", capture_factory=lambda s: FakeCap(prop_size=(1920, 1080), frame_size=(1080, 1920)))
+    assert (src.width, src.height) == (1080, 1920)
+
+
+def test_live_detection():
+    assert VideoSource("rtsp://cam", capture_factory=lambda s: FakeCap(n=2)).is_live
+    assert VideoSource(0, capture_factory=lambda s: FakeCap(n=2)).is_live
+
+
+def test_live_source_reconnects():
+    opened = []
+
+    def flaky_cap(s):
+        opened.append(s)
+        if len(opened) <= 2:
+            return FakeCap(n=5, read_delay=0.02)
+        return FakeCap(opened=False)
+
+    src = VideoSource("rtsp://cam", capture_factory=flaky_cap, reconnect_backoff_sec=0)
+    frames = list(src)
+    assert len(frames) == 10 and all(b.t_sec >= a.t_sec for a, b in zip(frames, frames[1:]))
+    assert frames[0].wall_clock is not None and src.drops == 0
+    assert len(opened) == 2 + src.reconnect_attempts
+
+
+def test_live_grabber_drops_backlog():
+    produced = []
+    lock = threading.Lock()
+
+    class Producer(FakeCap):
+        def read(self):
+            ok, frame = super().read()
+            if ok:
+                with lock:
+                    produced.append(self.idx)
+            return ok, frame
+
+    src = VideoSource(0, capture_factory=lambda s: Producer(n=60, fps=60.0, read_delay=1 / 60),
+                      reconnect_attempts=0)
+    got = []
+    for f in src:
+        with lock:
+            newest = produced[-1]
+        got.append((f.frame_idx, newest))
+        time.sleep(0.1)
+    assert src.drops > 0
+    assert all(0 <= newest - idx <= 1 for idx, newest in got)  # newest frame, not a backlog
+    assert [i for i, _ in got] == sorted({i for i, _ in got})
+    src.close()
+
+
+def test_close_stops_live_grabber():
+    src = VideoSource(0, capture_factory=lambda s: FakeCap(n=10_000, read_delay=0.005))
+    it = iter(src)
+    next(it)
+    src.close()
+    assert src._thread is None or not src._thread.is_alive()

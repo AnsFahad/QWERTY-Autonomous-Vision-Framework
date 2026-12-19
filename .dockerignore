@@ -1,0 +1,23 @@
+# Allow-list: the build context holds only what the Dockerfile copies.
+*
+!CMakeLists.txt
+!requirements.txt
+!constraints.txt
+!src/
+!qwerty/
+!scripts/
+
+# Never inside the allowed folders either: caches, weights, videos, prebuilt binaries, run logs.
+**/__pycache__
+**/.pytest_cache
+**/*.pt
+**/*.pth
+**/*.onnx
+**/*.mp4
+**/*.avi
+**/*.dll
+**/*.a
+**/*.so
+**/*.jsonl
+**/.env
+**/.env.*

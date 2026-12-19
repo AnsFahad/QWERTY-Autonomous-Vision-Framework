@@ -1,0 +1,169 @@
+"""Prompt compiler: VLM path, post-validation and the deterministic keyword fallback."""
+
+import pytest
+
+from qwerty.compiler import COMPILER_SYSTEM, MissingZoneError, compile_prompt, keyword_plan
+from qwerty.config import VLMConfig
+from qwerty.schemas import CompiledPlan, FastRule, RuleType
+from qwerty.vlm_client import VLMResult
+from typing import get_args
+
+
+def _compiled(**kw):
+    base = dict(yolo_classes=["person"], fast_rules=[], needs_semantic_scan=True, vlm_rubric="r",
+                event_labels=["fight"])
+    base.update(kw)
+    return CompiledPlan(**base)
+
+
+def _fail(error):
+    return VLMResult(None, error, None, None, 0, 0, 0.0, 0.0)
+
+
+def test_llm_plan_used(fake_vlm):
+    fake_vlm.queue(_compiled())
+    p = compile_prompt("two people fighting", fake_vlm, VLMConfig())
+    assert p.source == "llm" and p.prompt == "two people fighting"
+    req = fake_vlm.requests[0]
+    assert req.effort == "medium" and req.lane == "compile" and req.schema is CompiledPlan
+    assert req.system == COMPILER_SYSTEM and "two people fighting" in req.text
+
+
+def test_fallback_when_vlm_fails(fake_vlm):
+    fake_vlm.queue(_fail("timeout"))
+    p = compile_prompt("car collision", fake_vlm, VLMConfig())
+    assert p.source == "keyword_fallback" and p.source_reason == "timeout"
+    assert "car" in p.yolo_classes and [r.type for r in p.fast_rules] == ["collision_ttc"]
+
+
+def test_compiler_receives_zone_names(fake_vlm):
+    fake_vlm.queue(_compiled())
+    compile_prompt("someone on the dock", fake_vlm, VLMConfig(), zones=["dock"])
+    assert "dock" in fake_vlm.requests[0].text
+
+
+def test_unknown_zone_rebound_when_single_zone(fake_vlm):
+    fake_vlm.queue(_compiled(fast_rules=[FastRule(type="zone_entry", subject="person", zone="restricted")],
+                             needs_semantic_scan=False, event_labels=["intrusion"]))
+    p = compile_prompt("person in restricted area", fake_vlm, VLMConfig(), zones=["dock"])
+    assert p.fast_rules[0].zone == "dock"
+
+
+def test_unknown_zone_dropped_when_ambiguous(fake_vlm):
+    fake_vlm.queue(_compiled(fast_rules=[FastRule(type="zone_entry", subject="person", zone="restricted"),
+                                         FastRule(type="object_presence", subject="person")],
+                             event_labels=["intrusion"]))
+    p = compile_prompt("person in restricted area", fake_vlm, VLMConfig(), zones=["dock", "gate"])
+    assert [r.type for r in p.fast_rules] == ["object_presence"]
+    assert "restricted" in p.source_reason
+
+
+def test_llm_zone_rule_without_zones_raises(fake_vlm):
+    fake_vlm.queue(_compiled(fast_rules=[FastRule(type="zone_entry", subject="person", zone="restricted")],
+                             event_labels=["intrusion"]))
+    with pytest.raises(MissingZoneError, match="--zone NAME=x,y;x,y;x,y"):
+        compile_prompt("person in restricted area", fake_vlm, VLMConfig())
+
+
+def test_missing_subject_class_added(fake_vlm):
+    fake_vlm.queue(_compiled(fast_rules=[FastRule(type="proximity_interaction", subject="knife", other="person")]))
+    p = compile_prompt("a knife near someone", fake_vlm, VLMConfig())
+    assert "knife" in p.yolo_classes and "person" in p.yolo_classes
+
+
+def test_rule_without_label_gets_first_event_label(fake_vlm):
+    fake_vlm.queue(_compiled(fast_rules=[FastRule(type="object_presence", subject="person"),
+                                         FastRule(type="object_presence", subject="person", label="crowd")],
+                             event_labels=["Fight", "crowd"]))
+    p = compile_prompt("fight", fake_vlm, VLMConfig())
+    assert [r.label for r in p.fast_rules] == ["fight", "crowd"]
+
+
+def test_vlm_exception_degrades(fake_vlm):
+    fake_vlm.queue(RuntimeError("boom"))
+    p = compile_prompt("car crash", fake_vlm, VLMConfig())
+    assert p.source == "keyword_fallback" and p.source_reason == "error:RuntimeError"
+
+
+def test_no_client_means_no_call():
+    p = compile_prompt("car crash", None, VLMConfig())
+    assert p.source == "keyword_fallback" and p.source_reason == "unavailable"
+
+
+def test_local_only_uses_fallback_without_call(fake_vlm):
+    p = compile_prompt("car crash", fake_vlm, VLMConfig(local_only=True))
+    assert p.source == "keyword_fallback" and p.source_reason == "local_only" and fake_vlm.requests == []
+
+
+def test_unavailable_client_not_called(fake_vlm):
+    fake_vlm.available = False
+    p = compile_prompt("car crash", fake_vlm, VLMConfig())
+    assert p.source == "keyword_fallback" and fake_vlm.requests == []
+
+
+def test_fallback_collision_matches_inflections():
+    p = keyword_plan("the cars crashed")
+    assert [r.type for r in p.fast_rules] == ["collision_ttc"] and p.event_labels == ["collision"]
+    assert p.fast_rules[0].label == "collision" and not p.needs_semantic_scan
+    assert set(p.yolo_classes) == {"car", "truck", "bus", "motorcycle"}
+
+
+def test_fallback_helmet():
+    p = keyword_plan("worker without a hard hat")
+    assert {"person", "helmet"} <= set(p.yolo_classes) and p.needs_semantic_scan
+    r = p.fast_rules[0]
+    assert (r.type, r.subject, r.other, r.label) == ("missing_attribute", "person", "helmet", "missing helmet")
+
+
+def test_fallback_zone_with_zones():
+    p = keyword_plan("trespassing at night", zones=["dock", "gate"])
+    zr = [r for r in p.fast_rules if r.type == "zone_entry"]
+    assert [r.zone for r in zr] == ["dock", "gate"] and p.event_labels == ["zone entry"]
+
+
+def test_fallback_abandoned_bag():
+    p = keyword_plan("an unattended suitcase in the hall")
+    assert {"backpack", "handbag", "suitcase", "person"} <= set(p.yolo_classes)
+    ab = [r for r in p.fast_rules if r.type == "abandoned_object"]
+    assert {r.subject for r in ab} == {"backpack", "handbag", "suitcase"} and all(r.other == "person" for r in ab)
+    assert "abandoned bag" in p.event_labels and p.needs_semantic_scan
+
+
+def test_fallback_behaviour_prompt():
+    p = keyword_plan("a man attacking or killing someone")
+    assert p.needs_semantic_scan and "person" in p.yolo_classes and "knife" in p.yolo_classes
+    types = [r.type for r in p.fast_rules]
+    assert "proximity_interaction" in types and "rapid_velocity_spike" in types
+    assert p.event_labels[0] == "attack"
+
+
+def test_fallback_theft_label():
+    p = keyword_plan("shoplifting in aisle 3")
+    assert p.event_labels == ["theft"] and "knife" not in p.yolo_classes
+
+
+def test_fallback_coco_class():
+    p = keyword_plan("find the red trucks and a dog")
+    assert {"truck", "dog"} <= set(p.yolo_classes)
+    assert {r.subject for r in p.fast_rules if r.type == "object_presence"} == {"truck", "dog"}
+
+
+def test_fallback_unknown_words():
+    p = keyword_plan("quelque chose d'étrange")
+    assert p.yolo_classes == ["person", "car"] and p.needs_semantic_scan
+    assert [r.type for r in p.fast_rules] == ["object_presence"] and p.event_labels == ["event"]
+
+
+def test_area_word_adds_no_zone_rule():
+    assert not any(r.type == "zone_entry" for r in keyword_plan("cars entering the parking area").fast_rules)
+
+
+def test_zone_prompt_without_zone_raises():
+    with pytest.raises(MissingZoneError, match="--zone NAME=x,y;x,y;x,y"):
+        keyword_plan("person in restricted area")
+
+
+def test_system_prompt_covers_every_rule_type():
+    for rule_type in get_args(RuleType):
+        assert rule_type in COMPILER_SYSTEM
+    assert "needs_semantic_scan" in COMPILER_SYSTEM and "public-safety" in COMPILER_SYSTEM

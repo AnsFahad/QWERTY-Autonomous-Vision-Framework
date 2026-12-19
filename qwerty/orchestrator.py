@@ -1,0 +1,297 @@
+"""One search run: video + prompt and/or reference photo -> incidents and reports.
+
+The per-frame loop runs perception, the fast rules (Mode A), the photo
+matcher (Mode B) and feeds the semantic worker (Mode C). VLM calls happen
+only on worker threads; the loop just enqueues work and collects finished
+results. Whatever happens (end of video, error, Ctrl+C), the ``finally``
+block drains the worker and writes every report.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+import cv2
+import numpy as np
+
+from qwerty.compiler import compile_prompt, keyword_plan
+from qwerty.config import SearchConfig
+from qwerty.fast_path import Candidate, EpisodeUpdate, FastPath
+from qwerty.incidents import IncidentLog
+from qwerty.schemas import DetectionPlan, Incident
+from qwerty.semantic_jobs import Job, map_result
+from qwerty.semantic_worker import SemanticWorker
+from qwerty.timing import StageTimer
+from qwerty.video_source import LIVE_PREFIXES, VideoSource
+from qwerty.vlm_client import LANES, VLMResult
+
+__all__ = ["SearchRequest", "SearchResult", "run_search"]
+
+log = logging.getLogger("qwerty.orchestrator")
+
+LIVE_DRAIN_SEC = 5.0
+PROGRESS_EVERY = 10
+INTERNAL_ERRORS = {"drain_timeout", "verify_queue_full", "not_requested", "local_only", "unavailable"}
+
+
+@dataclass
+class SearchRequest:
+    video: str | int
+    prompt: str | None = None
+    ref_image: str | None = None
+    ref_hint: str | None = None
+    zones: dict[str, list[tuple[float, float]]] = field(default_factory=dict)
+    max_frames: int | None = None
+    save_video: str | None = None
+    display: bool = False
+    allow_slow: bool = False
+
+
+@dataclass
+class SearchResult:
+    run_dir: Path
+    plan: DetectionPlan | None
+    incidents: list[Incident]
+    summary: dict
+
+
+def _is_live(video: str | int) -> bool:
+    return isinstance(video, int) or str(video).lower().startswith(LIVE_PREFIXES)
+
+
+def _new_run_dir(out_dir: str) -> Path:
+    base = Path(out_dir) / time.strftime("%Y%m%d-%H%M%S")
+    d, n = base, 1
+    while d.exists():
+        n += 1
+        d = base.with_name(f"{base.name}-{n}")
+    d.mkdir(parents=True)
+    return d
+
+
+def _with_classes(plan: DetectionPlan, classes: list[str]) -> DetectionPlan:
+    merged = list(dict.fromkeys([*plan.yolo_classes, *[c.strip().lower() for c in classes if c.strip()]]))[:20]
+    return DetectionPlan(**{**plan.model_dump(), "yolo_classes": merged})
+
+
+def _unverified(c: Candidate, plan: DetectionPlan, error: str):
+    job = Job("verify_match" if c.mode == "visual_match" else "verify_rule", None, list(c.strip), "", c, None)
+    return map_result(job, VLMResult(None, error, None, None, 0, 0, 0.0, 0.0), plan, True)
+
+
+def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=None, embedder=None,
+               on_incident: Callable[[Incident], None] | None = None,
+               progress: Callable[[int, int | None], None] | None = None) -> SearchResult:
+    # 1. validate and open the source
+    if not (request.prompt and request.prompt.strip()) and not request.ref_image:
+        raise ValueError("a prompt or a reference image (ref_image) is required")
+    if cfg.offline_only and _is_live(request.video) and not request.allow_slow:
+        raise ValueError("this preset is offline-only; pass allow_slow to run it on a live source")
+    source = VideoSource(request.video, process_fps=cfg.process_fps)
+    handler: logging.Handler | None = None
+    try:
+        run_dir = _new_run_dir(cfg.out_dir)
+        handler = logging.FileHandler(run_dir / "run.log", encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+        logging.getLogger("qwerty").addHandler(handler)
+        logging.getLogger("qwerty").setLevel(logging.INFO)
+
+        # 2. VLM client
+        local_only = cfg.vlm.local_only
+        if vlm is None and not local_only:
+            from qwerty.vlm_client import VLMClient
+            vlm = VLMClient(cfg.vlm, call_log=run_dir / "vlm_calls.jsonl")
+        active_vlm = None if local_only else vlm
+        vlm_available = active_vlm is not None and bool(getattr(active_vlm, "available", False))
+
+        # 3. plan
+        reference = classes = None
+        if request.ref_image:
+            from qwerty.visual_matcher import classify_reference, load_reference_image
+            reference = load_reference_image(request.ref_image)
+            if embedder is None:
+                from qwerty.visual_matcher import ImageEmbedder
+                m = cfg.matcher
+                embedder = ImageEmbedder(m.clip_model, m.clip_pretrained, cfg.base.yolo.device, m.precision,
+                                         cpu_below_free_vram_gb=m.cpu_below_free_vram_gb)
+            classes = classify_reference(reference, embedder, active_vlm)
+        if request.prompt and request.prompt.strip():
+            plan = compile_prompt(request.prompt, active_vlm, cfg.vlm, zones=list(request.zones))
+        else:
+            plan = keyword_plan(request.ref_hint or " ".join(classes or []), zones=list(request.zones))
+            # A photo-only search reports photo matches, not every object of the photo's class.
+            plan = plan.model_copy(update={"fast_rules": [], "needs_semantic_scan": False})
+        if classes:
+            plan = _with_classes(plan, classes)
+        (run_dir / "plan.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
+        log.info("plan source=%s reason=%s classes=%s", plan.source, plan.source_reason, plan.yolo_classes)
+    except BaseException:
+        source.close()
+        if handler is not None:
+            logging.getLogger("qwerty").removeHandler(handler)
+            handler.close()
+        raise
+
+    # 4. modes
+    timer = StageTimer()
+    candidates: list[Candidate] = []
+    episodes: list[EpisodeUpdate] = []
+    built_perception = perception is None
+    if built_perception:
+        from qwerty.perception import Perception
+        perception = Perception(cfg, plan.yolo_classes)
+        if cfg.fast.tracker == "bytetrack":
+            from qwerty.tracking.stitcher import IdStitcher
+            perception.stitcher = IdStitcher()
+    fast = FastPath(cfg, plan, request.zones, perception, candidates.append, episodes.append)
+    fast.timer = timer
+    fast.configure(source.width, source.height, source.process_fps)
+    matcher = None
+    if reference is not None:
+        from qwerty.visual_matcher import VisualMatcher
+        matcher = VisualMatcher(cfg.matcher, embedder, candidates.append, episodes.append, vlm_available)
+        matcher.set_reference(reference, request.ref_hint)
+    worker = SemanticWorker(cfg, plan, active_vlm, reference=reference)
+    worker.no_vlm_error = "local_only" if local_only else "unavailable"
+    worker.start()
+    incident_log = IncidentLog(run_dir, cfg.merge_gap_sec,
+                               cfg.semantic.semantic_merge_factor * cfg.semantic.sample_interval_sec)
+
+    state = {"last_error": None}
+    est_total = None
+    if source.total_frames:
+        est_total = math.ceil(source.total_frames / source.stride)
+    if request.max_frames:
+        est_total = min(est_total, request.max_frames) if est_total else request.max_frames
+
+    def route() -> None:
+        while candidates:
+            c = candidates.pop(0)
+            if c.mode == "visual_match" and not (c.needs_vlm or cfg.matcher.verify_matches):
+                _add(_unverified(c, plan, "not_requested"))
+            else:
+                worker.submit_candidate(c)
+        for r in worker.poll_results():
+            if r.error and r.error.split(":")[0] not in INTERNAL_ERRORS:
+                state["last_error"] = r.error
+            _add(r)
+        while episodes:
+            incident_log.on_episode(episodes.pop(0))
+
+    def _add(r) -> None:
+        if r is None:
+            return
+        inc = incident_log.add(r)
+        if inc is not None and on_incident is not None:
+            on_incident(inc)
+
+    writer = None
+    frames, first_t, last_tf = 0, None, None
+    interrupted = False
+    wall0 = time.perf_counter()
+    try:
+        # 5. per-frame loop
+        it = iter(source)
+        while True:
+            if request.max_frames and frames >= request.max_frames:
+                break
+            with timer.stage("read"):
+                tf = next(it, None)
+            if tf is None:
+                break
+            first_t = tf.t_sec if first_t is None else first_t
+            tracks = fast.step(tf)
+            if matcher is not None:
+                with timer.stage("matcher"):
+                    matcher.update(tf, tracks)
+            with timer.stage("semantic"):
+                worker.observe(tf, tracks)
+            with timer.stage("results"):
+                route()
+            last_tf = tf
+            frames += 1
+            if progress is not None and frames % PROGRESS_EVERY == 0:
+                progress(frames, est_total)
+            if request.save_video or request.display:
+                img = _annotate(tf.frame, tracks)
+                if request.save_video:
+                    if writer is None:
+                        writer = cv2.VideoWriter(request.save_video, cv2.VideoWriter_fourcc(*"mp4v"),
+                                                 source.process_fps, (img.shape[1], img.shape[0]))
+                    writer.write(img)
+                if request.display:
+                    cv2.imshow("QWERTY", img)
+                    if cv2.waitKey(1) & 0xFF == ord("q"):
+                        break
+    except KeyboardInterrupt:
+        interrupted = True
+        raise
+    finally:
+        # 6. drain and report, whatever happened
+        try:
+            if last_tf is not None:
+                fast.flush(last_tf)
+                if matcher is not None:
+                    matcher.close_all(last_tf)
+            route()
+            worker.drain(LIVE_DRAIN_SEC if source.is_live else cfg.semantic.drain_timeout_sec)
+            route()
+        finally:
+            worker.stop()
+            source.close()
+            if writer is not None:
+                writer.release()
+            if request.display:
+                try:
+                    cv2.destroyAllWindows()
+                except cv2.error:
+                    pass
+        incidents = incident_log.finalise()
+        elapsed = max(1e-9, time.perf_counter() - wall0)
+        summary = _summary(frames, first_t, last_tf, source, timer, active_vlm, worker, plan, state, interrupted,
+                           elapsed)
+        incident_log.write_reports(summary)
+        summary.update(incidents=len(incidents), rejected=incident_log.rejected)
+        if progress is not None:
+            progress(frames, est_total)
+        if interrupted:
+            incident_log.print_report()
+        log.info("run finished: frames=%d incidents=%d interrupted=%s", frames, len(incidents), interrupted)
+        logging.getLogger("qwerty").removeHandler(handler)
+        handler.close()
+    return SearchResult(run_dir, plan, incidents, summary)
+
+
+def _summary(frames, first_t, last_tf, source, timer, vlm, worker, plan, state, interrupted, elapsed) -> dict:
+    stats = vlm.stats() if vlm is not None else {"lanes": {}, "spent_usd": 0.0}
+    lanes = stats.get("lanes", {})
+    wstats = worker.stats()
+    duration = (last_tf.t_sec - (first_t or 0.0)) if last_tf is not None else 0.0
+    last_error = (getattr(vlm, "last_error", None) if vlm is not None else None) or state["last_error"]
+    return {
+        "frames": frames, "duration_sec": round(duration, 3), "src_fps": source.src_fps,
+        "process_fps": source.process_fps, "stride": source.stride, "avg_fps": round(frames / elapsed, 2),
+        "stage_ms": timer.summary(), "live_drops": source.drops,
+        "vlm_calls_by_lane": {lane: lanes.get(lane, {}).get("calls", 0) for lane in LANES},
+        "spent_by_lane": {lane: lanes.get(lane, {}).get("spent_usd", 0.0) for lane in LANES},
+        "spent_usd": stats.get("spent_usd", 0.0), "vlm_last_error": last_error,
+        "dropped_scans": wstats["dropped_scans"], "overflow_unverified": wstats["overflow_unverified"],
+        "drain_unverified": wstats["drain_unverified"],
+        "plan_source": plan.source, "plan_source_reason": plan.source_reason, "interrupted": interrupted,
+    }
+
+
+def _annotate(frame: np.ndarray, tracks: list[dict]) -> np.ndarray:
+    img = frame.copy()
+    for tr in tracks:
+        x1, y1, x2, y2 = (int(v) for v in tr["bbox"])
+        cv2.rectangle(img, (x1, y1), (x2, y2), (0, 200, 255), 2)
+        cv2.putText(img, f"{tr.get('class_name', '')} {tr.get('id', '')}", (x1, max(12, y1 - 4)),
+                    cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 200, 255), 1, cv2.LINE_AA)
+    return img
