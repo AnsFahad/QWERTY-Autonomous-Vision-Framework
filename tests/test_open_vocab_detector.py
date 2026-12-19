@@ -121,6 +121,14 @@ def test_synthetic_fallback_used_when_model_sees_nothing(monkeypatch):
     assert len(out) == 1 and out[0]["class_id"] == 0
 
 
+def test_track_uses_synthetic_fallback_when_model_sees_nothing(monkeypatch):
+    det = make_detector(monkeypatch, boxes=StubBoxes(np.zeros((0, 4)), [], [], None),
+                        classes=("truck", "car"), synthetic_fallback=True)
+    out = det.track(_red_box_frame())
+    assert len(out) == 1 and out[0]["class_name"] == "car" and out[0]["track_id"] >= 1
+    np.testing.assert_allclose(out[0]["bbox"], [100, 100, 160, 140], atol=2)
+
+
 def test_synthetic_fallback_needs_car_class(monkeypatch):
     with pytest.raises(ValueError):
         make_detector(monkeypatch, classes=("person",), synthetic_fallback=True)

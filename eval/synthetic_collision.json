@@ -1,0 +1,10 @@
+{
+  "video": "synthetic_collision.mp4",
+  "events": [
+    {
+      "type": "collision",
+      "start_sec": 4.533333333333333,
+      "end_sec": 5.5
+    }
+  ]
+}
