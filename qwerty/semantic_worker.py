@@ -61,6 +61,7 @@ class SemanticWorker:
         self.vlm = vlm
         self.reference = None if reference is None else reference.copy()
         self._executor_factory = executor_factory
+        self.no_vlm_error = "unavailable"  # error reported when no VLM is configured (e.g. "local_only")
         sem = cfg.semantic
         self._gate = ScanGate(sem)
         self._scan_q: DropOldestQueue[_Spec] = DropOldestQueue(sem.scan_queue_size)
@@ -206,7 +207,7 @@ class SemanticWorker:
             job = build_verify_job(spec.candidate, self.plan, reference=self.reference)
             lane, wait = "verify", sem.verify_wait_sec
         if self.vlm is None:
-            r = _error_result("unavailable")
+            r = _error_result(self.no_vlm_error)
         else:
             r = self.vlm.ask(SYSTEM_PROMPT, job.text, [job.image], schema_for(job), vcfg.verifier_effort,
                              vcfg.verifier_timeout_sec, lane, wait)

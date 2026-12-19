@@ -12,6 +12,7 @@ from __future__ import annotations
 import itertools
 import threading
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Callable, Literal
 
@@ -96,6 +97,7 @@ class FastPath:
         self.episodes: EpisodeTracker | None = None
         self._recent: deque[TimedFrame] = deque()
         self._pending: list[_Pending] = []
+        self.timer = None  # optional StageTimer: times "perception" and "rules"
 
     def configure(self, width: int, height: int, fps: float) -> None:
         mode = self.cfg.fast.camera_mode
@@ -108,9 +110,11 @@ class FastPath:
     def step(self, tf: TimedFrame) -> list[dict]:
         if self.rules is None or self.episodes is None:
             raise RuntimeError("FastPath.configure() must be called before step()")
-        tracks = self.perception.step(tf)
-        hits = self.rules.evaluate(tracks, tf.t_sec, tf.frame_idx)
-        events = self.episodes.step(hits, tf.t_sec)
+        with self._stage("perception"):
+            tracks = self.perception.step(tf)
+        with self._stage("rules"):
+            hits = self.rules.evaluate(tracks, tf.t_sec, tf.frame_idx)
+            events = self.episodes.step(hits, tf.t_sec)
         small = strip_copy(tf)
         for ev in events:
             ekey = ("fast_rule", ev.key[0], ev.key[1])
@@ -140,6 +144,9 @@ class FastPath:
             self.on_episode(EpisodeUpdate(("fast_rule", ev.key[0], ev.key[1]), "exit", ev.t_sec))
 
     # -- internals --------------------------------------------------------
+    def _stage(self, name: str):
+        return self.timer.stage(name) if self.timer is not None else nullcontext()
+
     def _before(self, t: float, during: TimedFrame) -> TimedFrame:
         if not self._recent:
             return during

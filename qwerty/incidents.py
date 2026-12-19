@@ -118,6 +118,10 @@ class IncidentLog:
         self._writer = _ImageWriter()
         self._final: list[Incident] | None = None
 
+    @property
+    def rejected(self) -> int:
+        return self._rejected
+
     # -- intake --------------------------------------------------------------
     def add(self, r: VerifiedResult) -> Incident | None:
         c, v = r.candidate, r.verdict
