@@ -9,6 +9,11 @@
 
 namespace qwerty {
 
+// std::clamp is missing from older MinGW toolchains
+inline float clamp_value(float v, float lo, float hi) {
+    return std::max(lo, std::min(v, hi));
+}
+
 struct BoundingBox {
     float x1;
     float y1;
@@ -90,6 +95,8 @@ struct TrackerConfig {
     float fy{700.0f};
     float cx{320.0f};
     float cy{240.0f};
+
+    float fps{30.0f};                  // Source frame rate (sets the kinematics time step)
 };
 
 class HistoricalIoUTracker {

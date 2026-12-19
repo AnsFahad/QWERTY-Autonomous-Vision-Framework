@@ -22,6 +22,7 @@ class YOLOConfig:
     device: str = "cuda"            # 'cuda' or 'cpu'
     half_precision: bool = True     # FP16 inference for high FPS on CUDA
     classes: List[int] = field(default_factory=lambda: [0, 1, 2, 3, 5, 7]) # person, bicycle, car, motorcycle, bus, truck
+    synthetic_fallback: bool = False  # colour-blob detector, only for the synthetic test feeds
 
 @dataclass
 class DepthConfig:

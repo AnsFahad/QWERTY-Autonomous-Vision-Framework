@@ -22,6 +22,11 @@ set(QWERTY_SOURCES
 # Shared library for Python C-bindings
 add_library(qwerty_core SHARED ${QWERTY_SOURCES})
 target_include_directories(qwerty_core PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
+if(MINGW)
+    # Match the file name the Python bridge loads and avoid runtime DLL dependencies
+    set_target_properties(qwerty_core PROPERTIES PREFIX "")
+    target_link_options(qwerty_core PRIVATE -static)
+endif()
 
 # Benchmark standalone executable
 add_executable(qwerty_benchmark

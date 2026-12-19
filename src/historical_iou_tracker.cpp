@@ -52,7 +52,7 @@ float HistoricalIoUTracker::compute_historical_iou(const Track& track, const Bou
 
     // Motion-compensated state prediction when coasting
     if (track.time_since_update > 0 && track.pos_3d.z > 0.1f) {
-        float elapsed = static_cast<float>(track.time_since_update) / 30.0f;
+        float elapsed = static_cast<float>(track.time_since_update) / config_.fps;
         float shift_px_x = (track.velocity_3d.x * config_.fx / track.pos_3d.z) * elapsed;
         float shift_px_y = (track.velocity_3d.y * config_.fy / track.pos_3d.z) * elapsed;
         BoundingBox pred_box = track.bbox;
@@ -78,7 +78,7 @@ Point3D HistoricalIoUTracker::unproject_to_3d(float u, float v, float depth) con
 }
 
 void HistoricalIoUTracker::update_track_kinematics(Track& track, const Point3D& new_pos, float dt) {
-    if (dt <= 1e-4f) dt = 1.0f / 30.0f;
+    if (dt <= 1e-4f) dt = 1.0f / config_.fps;
 
     Point3D inst_vel;
     inst_vel.x = (new_pos.x - track.pos_3d.x) / dt;
@@ -131,11 +131,11 @@ void HistoricalIoUTracker::update_stability_score(Track& track) {
     }
 
     track.stability_score = 0.4f * hit_ratio + 0.3f * coast_penalty + 0.3f * jitter_penalty;
-    track.stability_score = std::clamp(track.stability_score, 0.0f, 1.0f);
+    track.stability_score = clamp_value(track.stability_score, 0.0f, 1.0f);
 }
 
 std::vector<Track> HistoricalIoUTracker::update(const std::vector<Detection>& detections, int frame_id) {
-    const float dt = 1.0f / 30.0f;
+    const float dt = 1.0f / config_.fps;
 
     // Age existing tracks
     for (auto& track : tracks_) {

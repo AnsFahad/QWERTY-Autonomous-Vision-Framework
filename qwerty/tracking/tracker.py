@@ -131,6 +131,10 @@ class HistoricalIoUTrackerPython:
             decay *= self.config.historical_decay
         return max_score
 
+    def reset(self):
+        self.tracks.clear()
+        self.next_id = 1
+
     def update(self, detections: List[Dict[str, Any]], frame_id: int) -> List[Dict[str, Any]]:
         dt = 1.0 / self.cam.target_fps
 
@@ -301,6 +305,14 @@ class TrajectoryTracker:
 
     def update(self, detections: List[Dict[str, Any]], frame_id: int) -> List[Dict[str, Any]]:
         return self._backend.update(detections, frame_id)
+
+    def set_camera(self, camera_config: CameraConfig):
+        """Apply new intrinsics / frame rate to the active backend."""
+        self.cam = camera_config
+        if self.is_native:
+            self._backend.set_camera(camera_config)
+        else:
+            self._backend.cam = camera_config
 
     def reset(self):
         self._backend.reset()

@@ -2,7 +2,7 @@
 Empirical Stability and Throughput Benchmark for QWERTY Autonomous Vision Framework.
 Evaluates:
 1. Real-time inference capability (Target: >= 30 FPS).
-2. Trajectory tracking utilizing historical IoU states improving anomaly detection stability by 45%.
+2. Trajectory tracking utilizing historical IoU states compared with a single-step baseline (whole stack, not historical IoU alone).
 """
 import sys
 from pathlib import Path

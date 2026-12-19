@@ -83,6 +83,7 @@ def test_video_analyzer_collision_feed():
     """Verify that VideoCollisionAnalyzer accurately detects collisions from a video feed."""
     config = QwertyConfig()
     config.yolo.device = "cpu"
+    config.yolo.synthetic_fallback = True
     analyzer = VideoCollisionAnalyzer(config=config, fps=30.0)
 
     # Run on synthetic collision feed (200 frames)

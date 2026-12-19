@@ -34,6 +34,7 @@ class LiveInferenceEngine:
             device=self.config.yolo.device,
             half_precision=self.config.yolo.half_precision,
             target_classes=self.config.yolo.classes,
+            synthetic_fallback=self.config.yolo.synthetic_fallback,
         )
 
         self.depth_estimator = DepthEstimator(
@@ -42,6 +43,7 @@ class LiveInferenceEngine:
             max_depth=self.config.depth.max_depth,
             temporal_smoothing=self.config.depth.temporal_smoothing,
             device=self.config.yolo.device,
+            fy=self.config.camera.fy,
         )
 
         self.tracker = TrajectoryTracker(
@@ -65,6 +67,26 @@ class LiveInferenceEngine:
         self.running = False
         self.fps = 30.0
         self._fps_history = []
+        self.anomaly_detector.set_fps(self.config.camera.target_fps)
+
+    def configure_source(self, width: int, height: int, fps: Optional[float] = None):
+        """
+        Match the pipeline to a video source. Intrinsics keep the default horizontal
+        field of view (700 px focal length at 640 px width) with square pixels.
+        """
+        cam = self.config.camera
+        if width > 0 and height > 0:
+            cam.width, cam.height = width, height
+            cam.cx, cam.cy = width * 0.5, height * 0.5
+            cam.fx = cam.fy = width * (700.0 / 640.0)
+        if fps and fps > 5.0:
+            cam.target_fps = fps
+
+        self.tracker.set_camera(cam)
+        self.anomaly_detector.set_fps(cam.target_fps)
+        self.depth_estimator.fy = cam.fy
+        self.visualizer.width, self.visualizer.height = cam.width, cam.height
+        self.visualizer.intrinsics = (cam.fx, cam.fy, cam.cx, cam.cy)
 
     def process_frame(self, frame: np.ndarray) -> Tuple[np.ndarray, Dict[str, Any]]:
         """
@@ -161,6 +183,11 @@ class LiveInferenceEngine:
             cap = cv2.VideoCapture(source)
             if not cap.isOpened():
                 raise RuntimeError(f"Cannot open video source: {source}")
+            self.configure_source(
+                int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)),
+                int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)),
+                cap.get(cv2.CAP_PROP_FPS),
+            )
             frame_gen = self._cap_generator(cap)
         else:
             frame_gen = source
@@ -175,7 +202,7 @@ class LiveInferenceEngine:
                 if save_output and video_writer is None:
                     h, w = rendered.shape[:2]
                     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-                    video_writer = cv2.VideoWriter(save_output, fourcc, 30.0, (w, h))
+                    video_writer = cv2.VideoWriter(save_output, fourcc, self.config.camera.target_fps, (w, h))
 
                 if video_writer:
                     video_writer.write(rendered)

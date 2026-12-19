@@ -149,6 +149,12 @@ if _LIB:
     ]
     _LIB.qwerty_update_tracker.restype = ctypes.c_int32
 
+    _LIB.qwerty_set_camera.argtypes = [ctypes.c_void_p] + [ctypes.c_float] * 5
+    _LIB.qwerty_set_camera.restype = None
+
+    _LIB.qwerty_set_detector_fps.argtypes = [ctypes.c_void_p, ctypes.c_float]
+    _LIB.qwerty_set_detector_fps.restype = None
+
     _LIB.qwerty_create_detector.argtypes = [ctypes.POINTER(C_AnomalyConfig)]
     _LIB.qwerty_create_detector.restype = ctypes.c_void_p
 
@@ -221,6 +227,8 @@ class NativeTracker:
             c_cfg.cy = 240.0
 
         self._handle = _LIB.qwerty_create_tracker(ctypes.byref(c_cfg))
+        if camera_config:
+            self.set_camera(camera_config)
         self._max_tracks = 128
         self._out_buffer = (C_TrackOutput * self._max_tracks)()
 
@@ -228,6 +236,10 @@ class NativeTracker:
         if hasattr(self, "_handle") and self._handle and _LIB:
             _LIB.qwerty_destroy_tracker(self._handle)
             self._handle = None
+
+    def set_camera(self, cam):
+        """Apply camera intrinsics and source frame rate."""
+        _LIB.qwerty_set_camera(self._handle, cam.fx, cam.fy, cam.cx, cam.cy, float(cam.target_fps))
 
     def reset(self):
         if self._handle:
@@ -328,6 +340,9 @@ class NativeAnomalyDetector:
         _LIB.qwerty_add_zone(
             self._handle, name.encode("utf-8"), arr, len(points), 1 if is_restricted else 0
         )
+
+    def set_fps(self, fps: float):
+        _LIB.qwerty_set_detector_fps(self._handle, float(fps))
 
     def analyze(self, native_tracker: NativeTracker, frame_id: int, width: float, height: float) -> List[Dict[str, Any]]:
         count = _LIB.qwerty_analyze(

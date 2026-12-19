@@ -20,12 +20,14 @@ class DepthEstimator:
         max_depth: float = 60.0,
         temporal_smoothing: float = 0.75,
         device: str = "cuda",
+        fy: float = 700.0,
     ):
         self.method = method
         self.min_depth = min_depth
         self.max_depth = max_depth
         self.temporal_smoothing = temporal_smoothing
         self.device = device
+        self.fy = fy
         self.prev_depth_map: Optional[np.ndarray] = None
         self.last_latency_ms: float = 0.0
 
@@ -89,8 +91,7 @@ class DepthEstimator:
         # For road points (y > horizon_y), Z ~ camera_height * fy / (y - horizon_y)
         delta_y = np.maximum(y_grid - horizon_y, 1.0)
         camera_height = 1.35  # meters
-        fy = 700.0
-        depth_ground = (camera_height * fy) / delta_y
+        depth_ground = (camera_height * self.fy) / delta_y
 
         # Sky / above horizon gets maximum depth
         depth_map = np.where(y_grid < horizon_y, self.max_depth, depth_ground)

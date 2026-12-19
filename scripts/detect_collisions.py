@@ -76,6 +76,8 @@ def main():
     config = QwertyConfig()
     config.yolo.device = args.device
 
+    config.yolo.synthetic_fallback = args.video.lower() == "synthetic"
+
     analyzer = VideoCollisionAnalyzer(config=config, fps=args.fps)
 
     # Determine video feed source

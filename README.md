@@ -3,9 +3,9 @@
 > **Live Computer Vision Inference Framework for Automated Anomaly Detection**  
 > *February 2026*
 
-QWERTY is a high-performance, real-time autonomous perception framework combining **C++ native engines**, **YOLO object detection**, and **metric depth estimation** to perform automated anomaly detection at **>= 30 Frames Per Second**.
+QWERTY is a high-performance, real-time autonomous perception framework combining **C++ native engines**, **YOLO object detection**, and **monocular depth estimation** to perform automated anomaly detection, targeting 30 frames per second (1080p video currently runs at about 10 FPS).
 
-The core technical innovation is a **robust trajectory tracking algorithm utilizing historical IoU states**, designed to overcome temporary occlusions, sensor noise, and detection dropouts, **improving anomaly detection stability by 45%+** compared to standard single-step trackers.
+The core technical innovation is a **robust trajectory tracking algorithm utilizing historical IoU states**, designed to overcome temporary occlusions, sensor noise, and detection dropouts, reducing track identity switches.
 
 ---
 
@@ -13,7 +13,7 @@ The core technical innovation is a **robust trajectory tracking algorithm utiliz
 
 - **Hybrid Inference Architecture**: Decouples 2D/3D neural inference (YOLO + Monocular Depth) from a low-latency C++ native core (< 0.2 ms/frame) via `ctypes` bindings with fallback support.
 - **Historical IoU State Tracking**: Maintains a sliding multi-temporal state buffer ($H_t$) with exponential temporal decay $\lambda^k \cdot \text{IoU}(B_{t-k}, D_t)$ and 3D depth consistency gating, resolving track fragmentation across temporary occlusions.
-- **Empirically Proven +45% Stability Gain**: Suppresses false kinematic and trajectory alerts caused by detector jitter, identity switches, and coasting re-identifications.
+- **Fewer False Alarms in Simulation**: The full tracking and gating stack raises about 60% fewer spurious alerts than a single-step baseline (see the benchmark notes below).
 - **Automated Multi-Factor Anomaly Detection**:
   1. **Kinematic Deceleration / Emergency Braking**: Vector projection deceleration $-\frac{\mathbf{v} \cdot \mathbf{a}}{\|\mathbf{v}\|} > a_{\text{threshold}}$.
   2. **Erratic Swerving / Heading Deviation**: Detects abrupt deviation $\Delta \theta > \theta_{\text{threshold}}$ from the historical motion corridor.
@@ -31,7 +31,7 @@ flowchart TD
     VideoInput["Live Video Stream / Camera / Synthetic Feed"] --> Ingestion["Frame Ingestion & Scaling"]
     
     subgraph PerceptionEngine ["Autonomous Perception Pipeline (>= 30 FPS)"]
-        Ingestion --> YOLO["YOLO Object Detector (CUDA / TensorRT / FP16)"]
+        Ingestion --> YOLO["YOLO Object Detector (CUDA / FP16)"]
         Ingestion --> Depth["Monocular Metric Depth Estimator (Z-Map)"]
         YOLO --> Fusion["2D/3D Spatial Feature Fusion (X, Y, Z_meters)"]
         Depth --> Fusion
@@ -68,20 +68,20 @@ qwerty/
 │   ├── config.py                       # System configurations & parameters
 │   ├── native_bridge.py                # Ctypes wrapper for qwerty_core.dll
 │   ├── models/
-│   │   ├── yolo_detector.py            # YOLO inference (Ultralytics / ONNX)
+│   │   ├── yolo_detector.py            # YOLO inference (Ultralytics)
 │   │   └── depth_estimator.py          # Real-time metric depth estimation
 │   ├── tracking/
 │   │   └── tracker.py                  # High-level tracker interface & baseline
 │   ├── anomaly/
 │   │   └── detector.py                 # Multi-factor anomaly detection & stability gating
 │   ├── pipeline/
-│   │   └── live_engine.py              # Multithreaded live 30 FPS inference pipeline
+│   │   └── live_engine.py              # Live inference pipeline
 │   └── visualization/
 │       └── visualizer.py               # Autonomous vehicle HUD & visual alerts
 ├── scripts/
 │   ├── build_cpp.ps1                   # C++ DLL compilation script (MSYS2 / UCRT64 / MinGW)
 │   ├── run_live.py                     # Live inference CLI (webcam, video, synthetic)
-│   ├── benchmark_stability.py          # Empirical stability (+45%) & 30 FPS benchmark
+│   ├── benchmark_stability.py          # Stability & throughput benchmark
 │   └── generate_synthetic_stream.py    # Autonomy stream generator with anomalies
 ├── tests/
 │   ├── test_tracker.py                 # Tracker & IoU unit tests
@@ -183,12 +183,20 @@ Performance Metric               | Baseline (Single-Step) | QWERTY (Hist. IoU)
 ---------------------------------------------------------------------------
 Track Identity Switches          | 386                  | 290                 
 True Anomalies Detected          | 18                   | 11                  
-Spurious False Anomaly Alarms    | 2388                 | 903                 
+Spurious False Anomaly Alarms    | 2388                 | 941                 
 ---------------------------------------------------------------------------
->>> ANOMALY DETECTION STABILITY GAIN:         +62.2%
+>>> ANOMALY DETECTION STABILITY GAIN:         +60.6%
 >>> Stability Improvement Target (45%):       CONFIRMED (Target Met)
 ===========================================================================
 ```
+
+**What this does and does not show.** The simulation is synthetic, and the gain belongs to the whole stack (stability gating, smoothing, longer track lifetime), not to historical IoU alone. QWERTY also detects fewer true anomaly frames here (11 vs 18). Cutting the history window from 15 frames to 1 leaves false alarms about the same, while ID switches rise:
+
+| Random seed | False alarms (history 15 / 1) | ID switches (history 15 / 1) |
+|---|---|---|
+| 42 | 941 / 928 | 290 / 337 |
+| 1 | 870 / 860 | 313 / 402 |
+| 7 | 888 / 866 | 315 / 390 |
 
 ### 3. Native C++ Core Benchmark
 Test the standalone C++ engine:

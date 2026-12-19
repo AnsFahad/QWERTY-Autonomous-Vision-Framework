@@ -44,6 +44,7 @@ struct AnomalyDetectorConfig {
     int stationary_frame_threshold{40};    // frames stationary after high speed
     float stationary_speed_thresh{0.3f};   // m/s considered stopped
     float min_stability_to_alert{0.35f};   // historical tracker stability filter to reject false alarms
+    float fps{30.0f};                      // source frame rate
 };
 
 class AnomalyDetector {

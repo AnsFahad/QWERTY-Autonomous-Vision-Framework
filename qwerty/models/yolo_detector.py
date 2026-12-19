@@ -33,6 +33,7 @@ class YOLODetector:
         device: str = "cuda",
         half_precision: bool = True,
         target_classes: Optional[List[int]] = None,
+        synthetic_fallback: bool = False,
     ):
         self.model_name = model_name
         self.conf_thresh = confidence_threshold
@@ -41,6 +42,7 @@ class YOLODetector:
         self.target_classes = target_classes or [0, 1, 2, 3, 5, 7] # Autonomous vehicles & road users
         self.model = None
         self.device = device
+        self.synthetic_fallback = synthetic_fallback
         self._init_model()
 
     def _init_model(self):
@@ -60,7 +62,9 @@ class YOLODetector:
                 _ = self.model(np.zeros((320, 320, 3), dtype=np.uint8), device=self.device, half=True, verbose=False)
             print(f"[QWERTY YOLO] Model '{self.model_name}' loaded successfully on device: {self.device}")
         except Exception as e:
-            print(f"[QWERTY YOLO] Note: Ultralytics initialization ({e}). Fallback detector ready.")
+            if not self.synthetic_fallback:
+                raise RuntimeError(f"Could not load YOLO model '{self.model_name}': {e}") from e
+            print(f"[QWERTY YOLO] Note: Ultralytics initialization ({e}). Using synthetic-feed detector.")
             self.model = None
 
     def detect(self, frame: np.ndarray) -> List[Dict[str, Any]]:
@@ -70,7 +74,7 @@ class YOLODetector:
             [{"bbox": [x1, y1, x2, y2], "score": float, "class_id": int, "class_name": str}]
         """
         if self.model is None:
-            return self._fallback_detect(frame)
+            return self._detect_synthetic_vehicles(frame)
 
         t0 = time.perf_counter()
         results = self.model(
@@ -101,8 +105,8 @@ class YOLODetector:
                         "class_name": COCO_CLASSES.get(cls_id, f"obj_{cls_id}"),
                     })
 
-        if not detections:
-            # Fallback for synthetic simulation frames
+        if not detections and self.synthetic_fallback:
+            # YOLO does not recognise the flat sprites of the synthetic feeds
             detections = self._detect_synthetic_vehicles(frame)
 
         self.last_latency_ms = (time.perf_counter() - t0) * 1000.0
@@ -130,16 +134,3 @@ class YOLODetector:
                         "class_name": "car",
                     })
         return dets
-
-    def _fallback_detect(self, frame: np.ndarray) -> List[Dict[str, Any]]:
-        """Synthetic fallback detector for testing without GPU/weights."""
-        h, w = frame.shape[:2]
-        # Return mock detections
-        return [
-            {
-                "bbox": [w * 0.4, h * 0.5, w * 0.6, h * 0.8],
-                "score": 0.85,
-                "class_id": 2,
-                "class_name": "car",
-            }
-        ]

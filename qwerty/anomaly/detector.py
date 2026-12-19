@@ -35,6 +35,10 @@ class AnomalyDetector:
             self._backend = None
             print("[QWERTY Anomaly] Initialized with Python Anomaly Engine.")
 
+    def set_fps(self, fps: float):
+        if self._backend:
+            self._backend.set_fps(fps)
+
     def add_restricted_zone(self, name: str, polygon_points: List[Tuple[float, float]]):
         """Add normalized [0, 1] 2D geofenced zone boundary."""
         if self._backend:

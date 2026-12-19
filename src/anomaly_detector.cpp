@@ -61,7 +61,7 @@ float AnomalyDetector::compute_heading_deviation(const Track& track) const {
     if (base_mag < 0.5f || curr_mag < 0.5f) return 0.0f;
 
     float dot = (base_dx * curr_dx + base_dz * curr_dz) / (base_mag * curr_mag);
-    dot = std::clamp(dot, -1.0f, 1.0f);
+    dot = clamp_value(dot, -1.0f, 1.0f);
     float angle_rad = std::acos(dot);
     return angle_rad * 180.0f / 3.1415926535f;
 }
@@ -98,7 +98,7 @@ std::vector<Anomaly> AnomalyDetector::analyze(
                 anom.type = AnomalyType::CriticalTTC;
                 anom.type_name = anomaly_type_to_string(anom.type);
                 anom.metric_value = ttc;
-                anom.severity = std::clamp(1.0f - (ttc / config_.critical_ttc_seconds), 0.5f, 1.0f);
+                anom.severity = clamp_value(1.0f - (ttc / config_.critical_ttc_seconds), 0.5f, 1.0f);
                 anom.bbox = track.bbox;
                 anom.location_3d = track.pos_3d;
                 anom.frame_id = frame_id;
@@ -126,7 +126,7 @@ std::vector<Anomaly> AnomalyDetector::analyze(
                 anom.type = AnomalyType::SuddenBraking;
                 anom.type_name = anomaly_type_to_string(anom.type);
                 anom.metric_value = decel;
-                anom.severity = std::clamp(decel / (config_.max_braking_deceleration * 2.0f), 0.4f, 1.0f);
+                anom.severity = clamp_value(decel / (config_.max_braking_deceleration * 2.0f), 0.4f, 1.0f);
                 anom.bbox = track.bbox;
                 anom.location_3d = track.pos_3d;
                 anom.frame_id = frame_id;
@@ -149,7 +149,7 @@ std::vector<Anomaly> AnomalyDetector::analyze(
                 anom.type = AnomalyType::ErraticSwerve;
                 anom.type_name = anomaly_type_to_string(anom.type);
                 anom.metric_value = dev_deg;
-                anom.severity = std::clamp(dev_deg / 90.0f, 0.4f, 1.0f);
+                anom.severity = clamp_value(dev_deg / 90.0f, 0.4f, 1.0f);
                 anom.bbox = track.bbox;
                 anom.location_3d = track.pos_3d;
                 anom.frame_id = frame_id;
@@ -199,7 +199,7 @@ std::vector<Anomaly> AnomalyDetector::analyze(
                 float h_dx = track.history[k - 1].pos_3d.x - track.history[k].pos_3d.x;
                 float h_dz = track.history[k - 1].pos_3d.z - track.history[k].pos_3d.z;
                 float h_dist = std::sqrt(h_dx * h_dx + h_dz * h_dz);
-                if (h_dist * 30.0f > 1.8f) {
+                if (h_dist * config_.fps > 1.8f) {
                     had_high_speed = true;
                     break;
                 }
@@ -271,7 +271,7 @@ std::vector<Anomaly> AnomalyDetector::analyze(
                     anom.type = AnomalyType::CarCollision;
                     anom.type_name = anomaly_type_to_string(anom.type);
                     anom.metric_value = rel_speed * 3.6f; // km/h
-                    anom.severity = std::clamp(0.65f + (rel_speed / 12.0f), 0.65f, 1.0f);
+                    anom.severity = clamp_value(0.65f + (rel_speed / 12.0f), 0.65f, 1.0f);
 
                     anom.bbox.x1 = std::min(tA.bbox.x1, tB.bbox.x1);
                     anom.bbox.y1 = std::min(tA.bbox.y1, tB.bbox.y1);

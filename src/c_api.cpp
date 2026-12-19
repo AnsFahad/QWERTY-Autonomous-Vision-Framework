@@ -48,6 +48,26 @@ void qwerty_reset_tracker(void* handle) {
     }
 }
 
+void qwerty_set_camera(void* handle, float fx, float fy, float cx, float cy, float fps) {
+    if (!handle) return;
+    auto& tracker = static_cast<TrackerHandle*>(handle)->tracker;
+    TrackerConfig cfg = tracker.config();
+    cfg.fx = fx;
+    cfg.fy = fy;
+    cfg.cx = cx;
+    cfg.cy = cy;
+    if (fps > 0.0f) cfg.fps = fps;
+    tracker.set_config(cfg);
+}
+
+void qwerty_set_detector_fps(void* handle, float fps) {
+    if (!handle || fps <= 0.0f) return;
+    auto& detector = static_cast<DetectorHandle*>(handle)->detector;
+    AnomalyDetectorConfig cfg = detector.config();
+    cfg.fps = fps;
+    detector.set_config(cfg);
+}
+
 int qwerty_update_tracker(
     void* handle,
     const C_Detection* detections,

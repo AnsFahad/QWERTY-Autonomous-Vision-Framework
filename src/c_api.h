@@ -92,6 +92,8 @@ struct C_AnomalyConfig {
 QWERTY_EXPORT void* qwerty_create_tracker(const C_TrackerConfig* config);
 QWERTY_EXPORT void  qwerty_destroy_tracker(void* tracker);
 QWERTY_EXPORT void  qwerty_reset_tracker(void* tracker);
+QWERTY_EXPORT void  qwerty_set_camera(void* tracker, float fx, float fy, float cx, float cy, float fps);
+QWERTY_EXPORT void  qwerty_set_detector_fps(void* detector, float fps);
 QWERTY_EXPORT int   qwerty_update_tracker(
     void* tracker,
     const C_Detection* detections,

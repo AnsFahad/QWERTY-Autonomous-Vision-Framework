@@ -31,6 +31,7 @@ class Visualizer:
         self.width = width
         self.height = height
         self.alert_pulse = 0.0
+        self.intrinsics = None  # (fx, fy, cx, cy); defaults to a centred 700 px camera
 
     def render(
         self,
@@ -119,8 +120,7 @@ class Visualizer:
         # Draw Trajectory Breadcrumb Trail
         history = track.get("history", [])
         if len(history) > 1:
-            cam_fx, cam_fy = 700.0, 700.0
-            cam_cx, cam_cy = w * 0.5, h * 0.5
+            cam_fx, cam_fy, cam_cx, cam_cy = self.intrinsics or (700.0, 700.0, w * 0.5, h * 0.5)
             for k in range(len(history) - 1):
                 p1 = history[k]
                 p2 = history[k + 1]
@@ -218,7 +218,7 @@ class Visualizer:
                     cv2.FONT_HERSHEY_SIMPLEX, 0.52, fps_color, 2, cv2.LINE_AA)
 
         # Tracker badge
-        cv2.putText(img, "TRACKER: HISTORICAL IoU [STABILITY +45%]", (210, 21),
+        cv2.putText(img, "TRACKER: HISTORICAL IoU", (210, 21),
                     cv2.FONT_HERSHEY_SIMPLEX, 0.42, (200, 220, 255), 1, cv2.LINE_AA)
 
         # Tracks & anomalies count

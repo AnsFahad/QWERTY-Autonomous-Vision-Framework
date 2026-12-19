@@ -68,6 +68,7 @@ def main():
     config = QwertyConfig()
     config.yolo.device = args.device
     config.yolo.model_name = args.model
+    config.yolo.synthetic_fallback = args.source == "synthetic"
 
     engine = LiveInferenceEngine(config)
 

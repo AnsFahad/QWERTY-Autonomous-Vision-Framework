@@ -63,17 +63,12 @@ class VideoCollisionAnalyzer:
                 self.collision_detector.fps = vid_fps
             vid_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
             vid_h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-            if vid_w > 0 and vid_h > 0:
-                self.config.camera.width = vid_w
-                self.config.camera.height = vid_h
-                self.config.camera.cx = vid_w * 0.5
-                self.config.camera.cy = vid_h * 0.5
-                self.config.camera.fx = vid_w * (700.0 / 640.0)
-                self.config.camera.fy = vid_h * (700.0 / 480.0)
+            self.engine.configure_source(vid_w, vid_h, self.fps)
             total_video_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
             frame_gen = self._cap_generator(cap)
         else:
             frame_gen = video_source
+            self.engine.configure_source(0, 0, self.fps)
 
         frame_idx = 0
         t_start = time.perf_counter()
