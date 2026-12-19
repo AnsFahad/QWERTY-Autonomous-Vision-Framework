@@ -5,6 +5,9 @@ Set QWERTY_API_TOKEN to require ``Authorization: Bearer <token>`` on every reque
 
 Jobs run one at a time on a single background thread, because the models share one small GPU.
 
+The demo page at ``/`` and the files under ``/static`` hold no data and need no token; every request
+the page makes for data carries it.
+
 Video URLs are refused unless the app is created with ``allow_url=True``. The host must then resolve
 only to public addresses. That is checked when the job is submitted; the video library resolves the
 name again and follows HTTP redirects, so turn it on only for trusted callers.
@@ -17,6 +20,7 @@ import ipaddress
 import json
 import logging
 import math
+import mimetypes
 import os
 import queue
 import re
@@ -32,7 +36,8 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, JSONResponse
-from starlette.datastructures import Headers
+from fastapi.staticfiles import StaticFiles
+from starlette.datastructures import Headers, MutableHeaders
 
 from qwerty.compiler import MissingZoneError, keyword_plan
 from qwerty.config import SearchConfig, apply_preset
@@ -54,6 +59,16 @@ VIDEO_SUFFIXES = (".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v")
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
 ZONE_FORMAT = 'zones is JSON {"name": [[x, y], [x, y], [x, y]]} with coordinates between 0 and 1'
 
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+SECURITY_HEADERS = {
+    "Content-Security-Policy": ("default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
+                                "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"),
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
+# The Windows registry can map .js to text/plain, which nosniff would then block.
+mimetypes.add_type("text/javascript", ".js")
+
 _JOB_ID = re.compile(r"[0-9a-f]{32}")
 _ENV_TOKEN: Any = object()
 
@@ -72,7 +87,9 @@ class _Guard:
             await self.app(scope, receive, send)
             return
         headers = Headers(scope=scope)
-        refusal = self._refusal(scope["method"], headers)
+        path = scope["path"]
+        public = scope["method"] in ("GET", "HEAD") and (path == "/" or path.startswith("/static/"))
+        refusal = None if public else self._refusal(scope["method"], headers)
         if refusal is not None:
             await refusal(scope, receive, send)
             return
@@ -104,6 +121,21 @@ class _Guard:
         if length.isdigit() and int(length) > self.max_body:
             return JSONResponse({"detail": "request body is too large"}, 413)
         return None
+
+
+class _SecurityHeaders:
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
+        async def with_headers(message: dict) -> None:
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                for name, value in SECURITY_HEADERS.items():
+                    headers[name] = value
+            await send(message)
+
+        await self.app(scope, receive, with_headers if scope["type"] == "http" else send)
 
 
 # ---------------------------------------------------------------- jobs
@@ -301,9 +333,16 @@ def create_app(runner: Callable = run_search, cfg_factory: Callable[[], SearchCo
         finally:
             jobs.stop()
 
-    api = FastAPI(title="QWERTY video search", lifespan=lifespan)
+    # The interactive docs load scripts from a CDN, which the content policy forbids.
+    api = FastAPI(title="QWERTY video search", lifespan=lifespan, docs_url=None, redoc_url=None)
     api.state.jobs = jobs
     api.add_middleware(_Guard, token=token, max_body=max_bytes + BODY_OVERHEAD_BYTES)
+    api.add_middleware(_SecurityHeaders)  # added last, so it wraps the guard's refusals too
+    api.mount("/static", StaticFiles(directory=STATIC_DIR, check_dir=False), name="static")
+
+    @api.get("/")
+    def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
 
     def job_or_404(job_id: str) -> dict:
         record = jobs.get(job_id)

@@ -1,0 +1,139 @@
+/* Night motorway: slate asphalt, signage blue for actions; green and amber only mean checked or not. */
+:root {
+  --night: #131a26;
+  --panel: #1b2433;
+  --line: #2d3a4f;
+  --ink: #e6ecf5;
+  --muted: #93a2b8;
+  --sign: #4f8ff7;
+  --checked: #3fbf97;
+  --caution: #f0b03f;
+  --road: "Bahnschrift", "DIN Alternate", "Roboto Condensed", "Arial Narrow", sans-serif;
+  --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: var(--night);
+  color: var(--ink);
+  font: 1rem/1.5 var(--text);
+}
+
+.masthead { padding: 1.75rem clamp(1rem, 4vw, 3rem) 1rem; border-bottom: 1px solid var(--line); }
+.masthead h1 { margin: 0; font: 600 2rem/1.15 var(--road); }
+.masthead p { margin: 0.25rem 0 0; color: var(--muted); }
+
+main {
+  display: grid;
+  grid-template-columns: minmax(16rem, 21rem) minmax(0, 1fr);
+  align-items: start;
+}
+
+form {
+  display: grid;
+  gap: 0.35rem;
+  padding: 1.5rem clamp(1rem, 2vw, 1.75rem);
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+  min-height: calc(100vh - 7rem);
+  align-content: start;
+}
+
+label { margin-top: 0.75rem; font-size: 0.9rem; font-weight: 600; }
+
+input, select, textarea {
+  width: 100%;
+  padding: 0.5rem 0.6rem;
+  background: var(--night);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  font: inherit;
+}
+
+textarea { resize: vertical; }
+input[type="file"] { padding: 0.35rem; font-size: 0.875rem; }
+::placeholder { color: var(--muted); opacity: 0.7; }
+
+details { margin-top: 0.9rem; border-top: 1px solid var(--line); padding-top: 0.6rem; }
+details > * { display: block; }
+summary { display: list-item; cursor: pointer; color: var(--sign); }
+.hint { margin: 0.35rem 0 0; color: var(--muted); font-size: 0.85rem; }
+
+button {
+  margin-top: 1.25rem;
+  padding: 0.7rem 1rem;
+  background: var(--sign);
+  color: #08111f;
+  border: 0;
+  border-radius: 4px;
+  font: 600 1.1rem var(--road);
+  cursor: pointer;
+}
+
+button:disabled { opacity: 0.55; cursor: progress; }
+
+:focus-visible { outline: 2px solid var(--sign); outline-offset: 2px; }
+
+.results { padding: 1.5rem clamp(1rem, 3vw, 2.5rem); min-width: 0; }
+
+#status { margin: 0 0 1rem; font: 1.35rem var(--road); }
+
+#error {
+  margin: 0 0 1rem;
+  padding: 0.75rem 1rem;
+  border-left: 3px solid var(--caution);
+  background: var(--panel);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The clip as a timecode ruler, with each incident where it happens. */
+.ruler { margin-bottom: 1.75rem; }
+.track {
+  position: relative;
+  height: 3rem;
+  background: var(--panel);
+  border-block: 1px solid var(--line);
+}
+.track::before {
+  content: "";
+  position: absolute;
+  inset: 50% 0 auto;
+  border-top: 2px dashed var(--line);
+}
+.span {
+  position: absolute;
+  top: 0.4rem;
+  bottom: 0.4rem;
+  min-width: 4px;
+  background: var(--caution);
+  border-radius: 2px;
+}
+.span.checked { background: var(--checked); }
+.ticks { display: flex; justify-content: space-between; margin-top: 0.35rem; color: var(--muted);
+         font: 0.85rem var(--road); font-variant-numeric: tabular-nums; }
+
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 0.75rem 0.75rem 0.75rem 0; text-align: left; vertical-align: top;
+         border-bottom: 1px solid var(--line); }
+th { color: var(--muted); font-size: 0.85rem; font-weight: 600; }
+td img { display: block; width: 11rem; border-radius: 2px; }
+.times { font: 1.05rem var(--road); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.times span, .facts span { display: block; color: var(--muted); font: 0.85rem var(--text); }
+.facts { min-width: 9rem; }
+.why { max-width: 45ch; overflow-wrap: anywhere; }
+
+.badge { display: inline-block; padding: 0.15rem 0.55rem; border-radius: 3px; font-size: 0.85rem;
+         font-weight: 600; white-space: nowrap; }
+.badge.checked { background: var(--checked); color: #06231a; }
+.badge.unchecked { color: var(--caution); border: 1px dashed var(--caution); }
+
+@media (max-width: 52rem) {
+  main { grid-template-columns: minmax(0, 1fr); }
+  form { min-height: 0; border-right: 0; border-bottom: 1px solid var(--line); }
+}

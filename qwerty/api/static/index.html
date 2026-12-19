@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>QWERTY video search</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="masthead">
+    <h1>Search footage for incidents</h1>
+    <p>Choose a video, say what to look for, and get the moments it happens.</p>
+  </header>
+
+  <main>
+    <form id="search" novalidate>
+      <label for="video">Video file</label>
+      <input id="video" name="video" type="file" accept="video/*">
+
+      <label for="prompt">What to look for</label>
+      <textarea id="prompt" name="prompt" rows="2" placeholder="car collision"></textarea>
+
+      <label for="camera">Camera</label>
+      <select id="camera" name="camera">
+        <option value="dashcam">Moving, in a vehicle (dashcam)</option>
+        <option value="cctv">Fixed, on a wall or bridge (CCTV)</option>
+      </select>
+
+      <label for="preset">Quality</label>
+      <select id="preset" name="preset">
+        <option value="fast">Fast</option>
+        <option value="balanced" selected>Balanced</option>
+        <option value="max">Max (slow)</option>
+      </select>
+
+      <details>
+        <summary>Search by photo or zone</summary>
+        <label for="ref_image">Reference photo</label>
+        <input id="ref_image" name="ref_image" type="file" accept="image/*">
+        <label for="ref_hint">What the photo shows</label>
+        <input id="ref_hint" name="ref_hint" type="text" placeholder="white delivery van">
+        <label for="zones">Zones</label>
+        <textarea id="zones" name="zones" rows="3" spellcheck="false"
+                  placeholder='{"door": [[0.1, 0.2], [0.6, 0.2], [0.6, 0.9]]}'></textarea>
+        <p class="hint">Corners as x, y from 0 to 1, starting at the top left of the picture.</p>
+      </details>
+
+      <label for="token">Access token</label>
+      <input id="token" type="password" autocomplete="off" placeholder="Only if the server asks for one">
+
+      <button type="submit">Search video</button>
+    </form>
+
+    <section class="results" aria-labelledby="status">
+      <p id="status" role="status">Pick a video and say what to look for.</p>
+      <pre id="error" role="alert" hidden></pre>
+
+      <div class="ruler" id="ruler" aria-hidden="true" hidden>
+        <div class="track" id="track"></div>
+        <div class="ticks" id="ticks"></div>
+      </div>
+
+      <div class="table-wrap">
+        <table id="incidents" hidden>
+          <thead>
+            <tr>
+              <th scope="col">Snapshot</th>
+              <th scope="col">When</th>
+              <th scope="col">Incident</th>
+              <th scope="col">Check</th>
+              <th scope="col">Why</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
