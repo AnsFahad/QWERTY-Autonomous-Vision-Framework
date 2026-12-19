@@ -211,6 +211,23 @@ python -m pytest tests/
 
 ---
 
+## Jobs API
+
+```bash
+uvicorn qwerty.api.server:app --host 127.0.0.1 --port 8000
+
+curl -F "video=@clip.mp4" -F "prompt=car collision" -F "camera=cctv" http://127.0.0.1:8000/jobs
+curl http://127.0.0.1:8000/jobs/<job_id>              # queued | running | done | failed
+curl http://127.0.0.1:8000/jobs/<job_id>/incidents    # once done
+curl -O http://127.0.0.1:8000/jobs/<job_id>/files/summary.json
+```
+
+`POST /jobs` takes a `video` file or a `video_url`, plus `prompt` and/or `ref_image`, and optionally `ref_hint`, `zones` (JSON `{"name": [[x,y],[x,y],[x,y]]}`, coordinates 0-1), `preset` and `camera` (`dashcam` or `cctv`). Jobs run one at a time.
+
+Set `QWERTY_API_TOKEN` to require `Authorization: Bearer <token>`. Video URLs are refused unless the app is created with `create_app(allow_url=True)`; enable that only for trusted callers.
+
+---
+
 ## Docker
 
 The image runs the `qwerty_search` command line by default. Weights, videos and run folders are mounted at run time; nothing private is baked into the image.
