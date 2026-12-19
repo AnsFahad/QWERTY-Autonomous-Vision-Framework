@@ -27,7 +27,7 @@ from qwerty.schemas import Incident, IncidentVerdict
 from qwerty.semantic_jobs import VerifiedResult
 from qwerty.video_source import TimedFrame
 
-__all__ = ["IncidentLog"]
+__all__ = ["IncidentLog", "print_incidents"]
 
 SEVERITY_RANK = {"low": 1, "medium": 2, "high": 3, "critical": 4}
 MODE_RANK = {"fast_rule": 3, "visual_match": 2, "semantic_action": 1}
@@ -302,23 +302,26 @@ class IncidentLog:
                                                    encoding="utf-8")
 
     def print_report(self) -> None:
-        incs = self.finalise()
-        if not incs:
-            print("No incidents found.")
-            return
-        header = f"{'#':>3}  {'start':>9}  {'peak':>9}  {'end':>9}  {'mode':<15}  {'type':<18}  {'sev':<8}  " \
-                 f"{'conf':>4}  {'status':<20}  tracks"
-        print(header)
-        print("-" * len(header))
-        for i in incs:
-            v = i.verdict
-            print(f"{i.incident_id:>3}  {i.start_timestamp:>9}  {i.peak_timestamp:>9}  {i.end_timestamp:>9}  "
-                  f"{v.mode:<15}  {v.anomaly_type[:18]:<18}  {v.severity:<8}  {v.confidence:>4.2f}  "
-                  f"{v.verification_status:<20}  {','.join(map(str, i.track_ids)) or '-'}")
+        print_incidents(self.finalise())
 
     def _append(self, name: str, row: dict) -> None:
         with open(self.run_dir / name, "a", encoding="utf-8") as f:
             f.write(json.dumps(row, default=str) + "\n")
+
+
+def print_incidents(incs: list[Incident]) -> None:
+    if not incs:
+        print("No incidents found.")
+        return
+    header = f"{'#':>3}  {'start':>9}  {'peak':>9}  {'end':>9}  {'mode':<15}  {'type':<18}  {'sev':<8}  " \
+             f"{'conf':>4}  {'status':<20}  tracks"
+    print(header)
+    print("-" * len(header))
+    for i in incs:
+        v = i.verdict
+        print(f"{i.incident_id:>3}  {i.start_timestamp:>9}  {i.peak_timestamp:>9}  {i.end_timestamp:>9}  "
+              f"{v.mode:<15}  {v.anomaly_type[:18]:<18}  {v.severity:<8}  {v.confidence:>4.2f}  "
+              f"{v.verification_status:<20}  {','.join(map(str, i.track_ids)) or '-'}")
 
 
 def _snapshot_frames(strip: list[TimedFrame]) -> list[tuple[str, TimedFrame, bool]]:
