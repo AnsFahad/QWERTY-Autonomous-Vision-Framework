@@ -66,3 +66,126 @@ class QwertyConfig:
     tracker: TrackerConfig = field(default_factory=TrackerConfig)
     anomaly: AnomalyConfig = field(default_factory=AnomalyConfig)
     use_cpp_backend: bool = True
+
+
+# ---------------------------------------------------------------------------
+# v2: prompt-driven video search
+# ---------------------------------------------------------------------------
+import copy
+import os
+from typing import Literal, Optional
+
+DEFAULT_VLM_MODEL = "claude-opus-5-5"
+
+
+@dataclass
+class FastPathConfig:
+    persistence_frames: int = 3
+    gap_tolerance_sec: float = 0.2
+    exit_hold_sec: float = 1.0
+    cooldown_sec: float = 8.0
+    min_depth_m: float = 0.5
+    max_depth_m: float = 60.0
+    max_depth_jump_m: float = 5.0
+    strip_offset_sec: float = 0.5
+    camera_mode: str = "dashcam"  # "dashcam" | "cctv"
+    tracker: str = "bytetrack"  # "bytetrack" | "historical_iou"
+    detector_weights: str = "yolov8s-world.pt"
+    imgsz: int = 640
+    track_conf: float = 0.1
+    report_conf: float = 0.25
+    half: bool = False
+    depth_long_side: int = 640
+    box_history_sec: float = 3.0
+
+
+@dataclass
+class MatcherConfig:
+    every_k_frames: int = 10
+    sim_threshold: float = 0.72
+    ema_alpha: float = 0.4
+    exit_margin: float = 0.05
+    min_crop_px: int = 32
+    margin: float = 0.05
+    competitor_window_sec: float = 10.0
+    min_competitors: int = 3
+    solo_threshold: float = 0.85
+    clip_model: str = "ViT-B-32"
+    clip_pretrained: str = "laion2b_s34b_b79k"
+    precision: str = "fp16"
+    text_weight: float = 0.2
+    verify_matches: bool = True
+    cpu_below_free_vram_gb: float = 1.5
+
+
+@dataclass
+class SemanticConfig:
+    sample_interval_sec: float = 2.0
+    window_sec: float = 3.0
+    motion_threshold: float = 6.0
+    heartbeat_sec: float = 30.0
+    scan_queue_size: int = 4
+    verify_queue_size: int = 64
+    max_concurrent_calls: int = 2
+    drain_timeout_sec: float = 120.0
+    verify_wait_sec: float = 30.0
+    ring_long_side: int = 960
+    ring_fps: float = 8.0
+    semantic_merge_factor: float = 1.5
+
+
+@dataclass
+class VLMConfig:
+    model: str = field(default_factory=lambda: os.environ.get("QWERTY_VLM_MODEL") or DEFAULT_VLM_MODEL)
+    scan_model: Optional[str] = None  # None: same as `model`
+    compiler_effort: str = "medium"
+    verifier_effort: str = "low"
+    budget_usd: float = 2.0
+    verify_budget_share: float = 0.5
+    max_calls_per_minute: int = 30
+    verify_calls_per_min: int = 12
+    compiler_timeout_sec: float = 60.0
+    verifier_timeout_sec: float = 30.0
+    max_tokens_compile: int = 8000
+    max_tokens_verify: int = 3000
+    max_retries: int = 1
+    local_only: bool = False
+    require_verification: bool = True
+
+
+@dataclass
+class SearchConfig:
+    base: QwertyConfig = field(default_factory=QwertyConfig)
+    fast: FastPathConfig = field(default_factory=FastPathConfig)
+    matcher: MatcherConfig = field(default_factory=MatcherConfig)
+    semantic: SemanticConfig = field(default_factory=SemanticConfig)
+    vlm: VLMConfig = field(default_factory=VLMConfig)
+    merge_gap_sec: float = 2.0
+    process_fps: float = 30.0
+    offline_only: bool = False
+    out_dir: str = "runs"
+
+
+def apply_preset(cfg: SearchConfig, name: Literal["fast", "balanced", "max"]) -> SearchConfig:
+    """Return a deep copy of `cfg` with a quality preset applied."""
+    out = copy.deepcopy(cfg)
+    if name == "balanced":
+        return out
+    if name == "fast":
+        out.fast.imgsz = 480
+        out.matcher.every_k_frames = 15
+        out.semantic.sample_interval_sec = 3.0
+        return out
+    if name == "max":
+        out.fast.detector_weights = "yolov8l-worldv2.pt"
+        out.fast.imgsz = 1280
+        out.fast.half = True
+        out.matcher.every_k_frames = 5
+        out.semantic.sample_interval_sec = 1.0
+        out.matcher.clip_model = "ViT-L-14"
+        out.matcher.clip_pretrained = "laion2b_s32b_b82k"
+        out.vlm.verifier_effort = "high"
+        out.vlm.max_tokens_verify = 8000
+        out.offline_only = True
+        return out
+    raise ValueError(f"unknown preset: {name!r}")
