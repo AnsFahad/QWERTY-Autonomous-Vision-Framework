@@ -75,7 +75,8 @@ def test_dockerfile_pins_cu121_torch():
 
 
 def _docker(*args, timeout=3600):
-    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout, cwd=ROOT)
+    return subprocess.run(["docker", *args], capture_output=True, encoding="utf-8", errors="replace",
+                          timeout=timeout, cwd=ROOT)
 
 
 @pytest.mark.docker
