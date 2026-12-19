@@ -1,4 +1,4 @@
-"""YOLO-World open-vocabulary detector with ByteTrack and an on-disk vocabulary cache.
+"""YOLO-World open-vocabulary detector with buffered ByteTrack and an on-disk vocabulary cache.
 
 The text encoder is only needed to embed the class names. It is released right after
 `set_classes`, and the cached model is saved without it, so later runs never load it.
@@ -44,7 +44,7 @@ def vocab_cache_name(stem: str, classes: Sequence[str], weights_sha1: str, imgsz
 class OpenVocabDetector:
     def __init__(self, weights: str, classes: list[str], device: str, imgsz: int, track_conf: float = 0.1,
                  report_conf: float = 0.25, half: bool = False, cache_dir: Path = Path("runs/cache"),
-                 synthetic_fallback: bool = False) -> None:
+                 synthetic_fallback: bool = False, track_buffer_scale: float = 0.5) -> None:
         self.weights = weights
         self.classes = list(classes)
         self.imgsz = imgsz
@@ -74,6 +74,11 @@ class OpenVocabDetector:
                 raise RuntimeError(f"could not load detector '{weights}': {exc}") from exc
             log.warning("detector unavailable (%s); using the synthetic-feed detector", type(exc).__name__)
             self.model = None
+        self._tracker = None
+        if self.model is not None:
+            from qwerty.tracking.bytetrack import BufferedByteTracker
+
+            self._tracker = BufferedByteTracker(track_buffer_scale)
 
     # ------------------------------------------------------------------ model
 
@@ -107,17 +112,12 @@ class OpenVocabDetector:
 
     # -------------------------------------------------------------- inference
 
-    def _boxes_to_dicts(self, boxes: Any, with_ids: bool) -> list[dict]:
+    def _boxes_to_dicts(self, boxes: Any) -> list[dict]:
         if boxes is None:
             return []
         xyxy = boxes.xyxy.cpu().numpy()
         conf = boxes.conf.cpu().numpy()
         cls = boxes.cls.cpu().numpy().astype(int)
-        ids = None
-        if with_ids:
-            if boxes.id is None:
-                return []
-            ids = boxes.id.cpu().numpy().astype(int)
         out = []
         for i in range(len(xyxy)):
             score = float(conf[i])
@@ -130,8 +130,6 @@ class OpenVocabDetector:
                 "class_id": cid,
                 "class_name": self.classes[cid] if 0 <= cid < len(self.classes) else f"obj_{cid}",
             }
-            if ids is not None:
-                d["track_id"] = int(ids[i])
             out.append(d)
         return out
 
@@ -148,19 +146,27 @@ class OpenVocabDetector:
             return self._synthetic(frame)
         results = self.model.predict(frame, imgsz=self.imgsz, conf=self.report_conf, half=self.half,
                                      device=self.device, verbose=False)
-        dets = self._boxes_to_dicts(results[0].boxes if results else None, with_ids=False)
+        dets = self._boxes_to_dicts(results[0].boxes if results else None)
         if not dets and self.synthetic_fallback:
             dets = self._synthetic(frame)
         return dets
 
     def track(self, frame: np.ndarray) -> list[dict]:
-        if self.model is None:
+        """Detections down to `track_conf`, tracked; every track matched in this frame is reported."""
+        if self.model is None or self._tracker is None:
             raise RuntimeError("tracking needs the detector model; use detect() with the historical IoU tracker")
-        results = self.model.track(frame, persist=True, tracker="bytetrack.yaml", imgsz=self.imgsz,
-                                   conf=self.track_conf, half=self.half, device=self.device, verbose=False)
-        return self._boxes_to_dicts(results[0].boxes if results else None, with_ids=True)
+        results = self.model.predict(frame, imgsz=self.imgsz, conf=self.track_conf, half=self.half,
+                                     device=self.device, verbose=False)
+        boxes = results[0].boxes if results else None
+        rows = np.zeros((0, 6), np.float32)
+        if boxes is not None and len(boxes.conf):
+            rows = np.column_stack([boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy(), boxes.cls.cpu().numpy()])
+        out = []
+        for tid, box, score, cid in self._tracker.update(rows):
+            out.append({"bbox": box, "score": score, "class_id": cid, "track_id": tid,
+                        "class_name": self.classes[cid] if 0 <= cid < len(self.classes) else f"obj_{cid}"})
+        return out
 
     def reset_tracking(self) -> None:
-        predictor = getattr(self.model, "predictor", None)
-        for tracker in getattr(predictor, "trackers", None) or []:
-            tracker.reset()
+        if self._tracker is not None:
+            self._tracker.reset()

@@ -94,6 +94,7 @@ class FastPathConfig:
     imgsz: int = 640
     track_conf: float = 0.1
     report_conf: float = 0.25
+    track_buffer_scale: float = 0.5  # buffered IoU for ByteTrack: each box grows by this share per side
     half: bool = False
     depth_long_side: int = 640
     box_history_sec: float = 3.0

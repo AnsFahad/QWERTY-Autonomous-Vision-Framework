@@ -28,15 +28,9 @@ class StubModel:
     def __init__(self, boxes: StubBoxes):
         self.boxes = boxes
         self.kwargs: dict = {}
-        self.resets = 0
-        self.predictor = SimpleNamespace(trackers=[SimpleNamespace(reset=self._reset)])
-
-    def _reset(self):
-        self.resets += 1
 
     def track(self, frame, **kwargs):
-        self.kwargs = kwargs
-        return [SimpleNamespace(boxes=self.boxes)]
+        raise AssertionError("tracking runs on predict() output")
 
     def predict(self, frame, **kwargs):
         self.kwargs = kwargs
@@ -60,20 +54,32 @@ def test_cache_key_changes_with_classes_and_imgsz():
     assert vocab_cache_name("yolov8s-world", ["car"], "def", 640) != base
 
 
-def test_track_uses_low_conf_and_filters_output(monkeypatch):
+def test_track_predicts_at_low_conf_and_tracks(monkeypatch):
     det = make_detector(monkeypatch)
     out = det.track(FRAME)
     kw = det.model_stub.kwargs
-    assert kw["conf"] == 0.1 and kw["persist"] is True and kw["tracker"] == "bytetrack.yaml"
-    assert kw["imgsz"] == 640 and kw["half"] is False and kw["verbose"] is False
-    assert [d["score"] for d in out] == [pytest.approx(0.6)]
-    assert out[0]["track_id"] == 2 and out[0]["class_id"] == 1 and out[0]["class_name"] == "car"
+    assert kw["conf"] == 0.1 and kw["imgsz"] == 640 and kw["half"] is False and kw["verbose"] is False
+    assert [d["score"] for d in out] == [pytest.approx(0.6)]  # a 0.15 box never starts a track
+    assert isinstance(out[0]["track_id"], int) and out[0]["class_id"] == 1 and out[0]["class_name"] == "car"
     assert out[0]["bbox"] == [5.0, 5.0, 50.0, 50.0]
 
 
-def test_track_drops_boxes_without_ids(monkeypatch):
-    det = make_detector(monkeypatch, boxes=StubBoxes([[0, 0, 10, 10]], [0.9], [0], None))
-    assert det.track(FRAME) == []
+def test_track_reports_low_score_continuation(monkeypatch):
+    det = make_detector(monkeypatch, boxes=StubBoxes([[5, 5, 50, 50]], [0.6], [1], None))
+    [first] = det.track(FRAME)
+    det.model_stub.boxes = StubBoxes([[7, 7, 52, 52]], [0.15], [1], None)
+    [cont] = det.track(FRAME)
+    assert cont["track_id"] == first["track_id"] and cont["score"] == pytest.approx(0.15)
+    assert cont["bbox"] == [7.0, 7.0, 52.0, 52.0]
+
+
+def test_track_follows_fast_motion(monkeypatch):
+    det = make_detector(monkeypatch, boxes=StubBoxes([[100, 100, 140, 140]], [0.6], [1], None))
+    ids = []
+    for i in range(4):
+        det.model_stub.boxes = StubBoxes([[100, 100 + 32 * i, 140, 140 + 32 * i]], [0.6], [1], None)
+        ids += [d["track_id"] for d in det.track(FRAME)]
+    assert len(ids) == 4 and len(set(ids)) == 1
 
 
 def test_detect_filters_report_conf(monkeypatch):
@@ -83,10 +89,13 @@ def test_detect_filters_report_conf(monkeypatch):
     assert det.model_stub.kwargs["conf"] == 0.25
 
 
-def test_reset_tracking_resets_trackers(monkeypatch):
+def test_reset_tracking_restarts_ids(monkeypatch):
     det = make_detector(monkeypatch)
+    first = det.track(FRAME)[0]["track_id"]
+    det.track(FRAME)
     det.reset_tracking()
-    assert det.model_stub.resets == 1
+    det.model_stub.boxes = StubBoxes([[300, 300, 340, 340]], [0.6], [1], None)
+    assert det.track(FRAME)[0]["track_id"] == first
 
 
 def _red_box_frame():

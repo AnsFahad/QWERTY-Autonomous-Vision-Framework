@@ -125,6 +125,8 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
             plan = compile_prompt(request.prompt, active_vlm, cfg.vlm, zones=list(request.zones))
         else:
             plan = keyword_plan(request.ref_hint or " ".join(classes or []), zones=list(request.zones))
+            # A photo-only search reports photo matches, not every object of the photo's class.
+            plan = plan.model_copy(update={"fast_rules": [], "needs_semantic_scan": False})
         if classes:
             plan = _with_classes(plan, classes)
         (run_dir / "plan.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")

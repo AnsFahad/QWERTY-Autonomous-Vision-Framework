@@ -42,7 +42,8 @@ class Perception:
             detector = OpenVocabDetector(f.detector_weights, self.classes, cfg.base.yolo.device, f.imgsz,
                                          track_conf=f.track_conf, report_conf=f.report_conf, half=f.half,
                                          cache_dir=Path(cfg.out_dir) / "cache",
-                                         synthetic_fallback=cfg.base.yolo.synthetic_fallback)
+                                         synthetic_fallback=cfg.base.yolo.synthetic_fallback,
+                                         track_buffer_scale=f.track_buffer_scale)
         self.detector = detector
 
         self.mode = cfg.fast.tracker
@@ -166,7 +167,6 @@ class Perception:
 
     def _update_bytetrack(self, dets: list[dict], tf: TimedFrame) -> list[dict]:
         fps = float(self.cam.target_fps) or 30.0
-        min_hits = self.tracker_cfg.min_hits
         for st in self._states.values():
             st["age"] += 1
             st["time_since_update"] += 1
@@ -186,7 +186,8 @@ class Perception:
             st = self._states.get(tid)
             if st is None:
                 st = {
-                    "id": tid, "class_id": int(d["class_id"]), "status": 1 if min_hits <= 1 else 0,
+                    # ByteTrack reports a new track only after two consecutive matches: confirmed already.
+                    "id": tid, "class_id": int(d["class_id"]), "status": 1,
                     "bbox": box, "score": float(d["score"]), "pos_3d": pos,
                     "velocity_3d": (0.0, 0.0, 0.0), "acceleration_3d": (0.0, 0.0, 0.0),
                     "age": 1, "hits": 1, "hit_streak": 1, "time_since_update": 0, "stability_score": 0.5,
@@ -203,8 +204,7 @@ class Perception:
             st["hits"] += 1
             st["hit_streak"] += 1
             st["time_since_update"] = 0
-            if st["hits"] >= min_hits:
-                st["status"] = 1
+            st["status"] = 1
             st["history"].appendleft(pos)
             st["stability_score"] = self._stability(st, coasting=False)
 

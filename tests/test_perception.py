@@ -125,10 +125,15 @@ def test_reset_clears_state():
         p.step(tf(i))
     p.reset()
     assert det.resets == 1
-    assert p.step(tf(0)) == []  # a fresh track is tentative again (hits 1 < min_hits 3)
-    p.step(tf(1))
-    snap = p.step(tf(2))[0]
-    assert snap["id"] == 1 and snap["hits"] == 3 and len(snap["box_history"]) == 3
+    snap = p.step(tf(0))[0]  # ByteTrack reports only confirmed tracks: no extra hits needed
+    assert snap["id"] == 1 and snap["hits"] == 1 and snap["status"] == 1 and len(snap["box_history"]) == 1
+
+
+def test_historical_iou_still_waits_for_min_hits():
+    p = make_perception("historical_iou", detector=FakeDetector())
+    p.configure(640, 480, 30.0)
+    assert p.step(tf(0)) == [] and p.step(tf(1)) == []
+    assert p.step(tf(2))[0]["status"] == 1
 
 
 def test_depth_downscaled_but_boxes_original_coords():
@@ -173,3 +178,12 @@ def test_stitcher_keeps_the_id_through_a_bytetrack_switch():
         tracks = p.step(TimedFrame(frame, i / 30, i))
     [t] = tracks
     assert t["id"] == 1 and t["hits"] == 10 and len(t["box_history"]) == 10
+
+
+def test_track_seen_again_after_a_gap_is_confirmed_again():
+    det = FakeDetector(script=lambda i: [] if i == 3 else
+                       [{"bbox": [100.0, 100.0, 140.0, 200.0], "score": 0.9, "class_id": 0, "track_id": 3}])
+    p = make_perception(detector=det)
+    p.configure(640, 480, 30.0)
+    statuses = [p.step(tf(i))[0]["status"] for i in range(5)]
+    assert statuses == [1, 1, 1, 2, 1]
