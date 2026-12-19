@@ -51,3 +51,7 @@ output/
 .vscode/
 .idea/
 *.swp
+
+# v2 run outputs
+runs/
+*.jsonl
