@@ -42,8 +42,8 @@ def first_hit(hits, fps=30.0):
     return None
 
 
-def engine(classes, rules, zones=None, fps=30.0, mode="dashcam"):
-    return RuleEngine(plan(classes, rules), zones or {}, fps, (W, H), mode)
+def engine(classes, rules, zones=None, fps=30.0, mode="dashcam", **kw):
+    return RuleEngine(plan(classes, rules), zones or {}, fps, (W, H), mode, **kw)
 
 
 # ---------------------------------------------------------------- missing_attribute
@@ -180,6 +180,16 @@ def test_collision_rule_matches_v1_detector():
     assert hit_frames and hit_frames[0] in (9, 10) and hit_frames[-1] == 19
     assert {h.track_ids for hs in hits for h in hs} == {(1, 2)}
     assert all(len(hs) == 1 for hs in hits if hs)
+
+
+def test_dashcam_collision_ignores_saturated_depth():
+    def at(depth):
+        return [[{**o, "depth": depth, "pos_3d": (o["pos_3d"][0], 0.0, depth)} for o in f] for f in _v1_pair_script()]
+
+    rule = [FastRule(type="collision_ttc", subject="car")]
+    assert first_hit(run(engine(["car"], rule), at(58.0))) is None  # at the 60 m range limit: not a measurement
+    assert first_hit(run(engine(["car"], rule), at(20.0))) is not None
+    assert first_hit(run(engine(["car"], rule, max_depth_m=100.0), at(58.0))) is not None
 
 
 def _cctv_crash_script(fps=30.0):
