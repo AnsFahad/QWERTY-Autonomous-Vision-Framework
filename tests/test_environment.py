@@ -24,11 +24,11 @@ def test_pydantic_is_v2():
     assert int(pydantic.VERSION.split(".")[0]) == 2
 
 
-def test_anthropic_has_parse_with_fallbacks():
+def test_anthropic_has_structured_output_with_fallbacks():
     import anthropic
 
-    params = inspect.signature(anthropic.Anthropic(api_key="x").beta.messages.parse).parameters
-    assert {"max_tokens", "output_format", "output_config", "fallbacks", "betas"} <= params.keys()
+    params = inspect.signature(anthropic.Anthropic(api_key="x").beta.messages.create).parameters
+    assert {"max_tokens", "output_config", "fallbacks", "betas"} <= params.keys()
 
 
 def test_autoinstall_disabled():

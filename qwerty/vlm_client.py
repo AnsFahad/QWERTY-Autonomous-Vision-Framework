@@ -127,8 +127,8 @@ class VLMClient:
                 max_tokens=max_tokens,
                 system=system,
                 messages=[{"role": "user", "content": content}],
-                output_format=schema,
-                output_config={"effort": effort},
+                output_config={"effort": effort,
+                               "format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}},
                 timeout=timeout_sec,
             )
             if model in FALLBACK_MODELS:
@@ -136,7 +136,9 @@ class VLMClient:
                 kwargs["fallbacks"] = "default"
             with self._lock:
                 self._calls[lane] += 1
-            response = client.beta.messages.parse(**kwargs)  # type: ignore[attr-defined]
+            # `create`, not `parse`: `parse` validates the text before returning, which loses the stop
+            # reason and the usage of a cut-off or refused reply.
+            response = client.beta.messages.create(**kwargs)  # type: ignore[attr-defined]
         except Exception as exc:  # noqa: BLE001 - every failure degrades
             self._release(lane, reserve)
             error = self._classify(exc)
@@ -159,7 +161,7 @@ class VLMClient:
         elif stop_reason == "max_tokens":
             error = "truncated"
         else:
-            value = getattr(response, "parsed_output", None)
+            value = self._parse(response, schema)
             if value is None:
                 error = "invalid_output"
         if error:
@@ -252,6 +254,17 @@ class VLMClient:
             self._sleep(RATE_POLL_SEC)
 
     @staticmethod
+    def _parse(response: Any, schema: type[T]) -> T | None:
+        # The last text block is the answer: a server-side fallback can leave partial text before it.
+        texts = [b.text for b in getattr(response, "content", None) or [] if getattr(b, "type", None) == "text"]
+        if not texts:
+            return None
+        try:
+            return pydantic.TypeAdapter(schema).validate_json(texts[-1])
+        except pydantic.ValidationError:
+            return None
+
+    @staticmethod
     def _usage_cost(response: Any, requested: str) -> tuple[int, int, float]:
         served = getattr(response, "model", None) or requested
         usage = getattr(response, "usage", None)
@@ -277,8 +290,6 @@ class VLMClient:
                 return "timeout"
             if isinstance(exc, (anthropic.APIStatusError, anthropic.APIConnectionError)):
                 return f"api_error:{type(exc).__name__}"
-        if isinstance(exc, pydantic.ValidationError):
-            return "invalid_output"
         log.exception("unexpected VLM call failure")
         return f"error:{type(exc).__name__}"
 

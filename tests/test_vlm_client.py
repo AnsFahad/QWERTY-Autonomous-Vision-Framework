@@ -25,12 +25,12 @@ class StubMessages:
     def __init__(self, owner: "StubSDK") -> None:
         self.owner = owner
 
-    # Same keyword-only shape as the SDK's beta.messages.parse for the arguments the client uses.
-    def parse(self, *, max_tokens, messages, model, system=OMIT, output_format=OMIT, output_config=OMIT,
+    # Same keyword-only shape as the SDK's beta.messages.create for the arguments the client uses.
+    def create(self, *, max_tokens, messages, model, system=OMIT, output_config=OMIT,
               fallbacks=OMIT, betas=OMIT, timeout=OMIT):
         o = self.owner
         kw = {k: v for k, v in dict(max_tokens=max_tokens, messages=messages, model=model, system=system,
-                                    output_format=output_format, output_config=output_config,
+                                    output_config=output_config,
                                     fallbacks=fallbacks, betas=betas, timeout=timeout).items() if v is not OMIT}
         with o.lock:
             o.calls += 1
@@ -44,15 +44,14 @@ class StubMessages:
         if mode == "apierror":
             raise anthropic.APIStatusError("boom", response=SimpleNamespace(request=None, status_code=500,
                                                                              headers={}), body=None)
-        if mode == "validation":
-            ModelVerdict.model_validate_json("{}")
         if mode == "typeerror":
             raise TypeError("bad")
         stop_reason = {"refusal": "refusal", "max_tokens": "max_tokens"}.get(mode, "end_turn")
         details = SimpleNamespace(category="cyber") if mode == "refusal" else None
-        parsed = VERDICT if stop_reason == "end_turn" else None
+        text = "{}" if mode == "validation" else VERDICT.model_dump_json()
+        content = [SimpleNamespace(type="text", text=text)] if stop_reason == "end_turn" else []
         usage = SimpleNamespace(input_tokens=o.usage[0], output_tokens=o.usage[1], iterations=o.iterations)
-        return SimpleNamespace(parsed_output=parsed, stop_reason=stop_reason, stop_details=details,
+        return SimpleNamespace(content=content, stop_reason=stop_reason, stop_details=details,
                                usage=usage, model=o.served_model or model)
 
 
@@ -79,12 +78,14 @@ def _ask(vlm, lane="verify", wait_sec=0.0, images=None):
     return vlm.ask("sys", "q", images or [], ModelVerdict, "low", 30.0, lane=lane, wait_sec=wait_sec)
 
 
-def test_parse_call_shape(stub_sdk):
+def test_call_shape(stub_sdk):
     vlm = VLMClient(VLMConfig(), client=stub_sdk)
     r = vlm.ask("sys", "q", [np.zeros((10, 10, 3), np.uint8)], ModelVerdict, "low", 30.0, lane="verify")
     kw = stub_sdk.last_kwargs
-    assert kw["model"] == "claude-opus-5-5" and kw["max_tokens"] == 3000 and kw["output_format"] is ModelVerdict
-    assert kw["output_config"] == {"effort": "low"} and kw["fallbacks"] == "default"
+    assert kw["model"] == "claude-opus-5-5" and kw["max_tokens"] == 3000
+    assert kw["output_config"]["effort"] == "low" and kw["fallbacks"] == "default"
+    assert kw["output_config"]["format"]["type"] == "json_schema"
+    assert "is_anomaly" in kw["output_config"]["format"]["schema"]["properties"]
     assert kw["betas"] == ["server-side-fallback-2026-07-01"] and kw["system"] == "sys" and kw["timeout"] == 30.0
     content = kw["messages"][0]["content"]
     assert content[0]["type"] == "image" and content[0]["source"]["media_type"] == "image/jpeg"
@@ -100,7 +101,7 @@ def test_compile_lane_uses_compile_max_tokens(stub_sdk):
 
 def test_kwargs_bind_to_real_sdk_signature(stub_sdk):
     VLMClient(VLMConfig(), client=stub_sdk).ask("s", "t", [], ModelVerdict, "low", 5, lane="verify")
-    inspect.signature(anthropic.Anthropic(api_key="x").beta.messages.parse).bind(**stub_sdk.last_kwargs)
+    inspect.signature(anthropic.Anthropic(api_key="x").beta.messages.create).bind(**stub_sdk.last_kwargs)
 
 
 @pytest.mark.parametrize("case,err", [("refusal", "refusal"), ("max_tokens", "truncated"), ("timeout", "timeout"),
