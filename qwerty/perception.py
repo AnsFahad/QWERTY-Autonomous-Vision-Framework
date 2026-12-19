@@ -58,7 +58,7 @@ class Perception:
         self.depth = depth
 
         self.tracker = TrajectoryTracker(self.tracker_cfg, self.cam) if self.mode == "historical_iou" else None
-        self.stitcher: Any = None  # ID stitcher for ByteTrack IDs; plugged in when available
+        self.stitcher: Any = None  # IdStitcher for ByteTrack IDs; set by the caller
         self._states: dict[int, dict[str, Any]] = {}
         self._boxes: dict[int, deque] = {}
         self._frame_count = 0
@@ -171,11 +171,11 @@ class Perception:
             st["age"] += 1
             st["time_since_update"] += 1
 
+        if self.stitcher is not None:
+            dets = self.stitcher.map(tf.t_sec, dets)
         seen: set[int] = set()
         for d in dets:
             tid = int(d["track_id"])
-            if self.stitcher is not None:
-                tid = self.stitcher.map(tf.t_sec, tid)
             if tid in seen:
                 continue
             seen.add(tid)

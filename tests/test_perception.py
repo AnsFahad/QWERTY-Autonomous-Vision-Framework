@@ -154,3 +154,22 @@ def test_synthetic_detector_without_model_uses_historical_iou():
     det.model = None
     p = make_perception("bytetrack", detector=det)
     assert p.mode == "historical_iou"
+
+
+def test_stitcher_keeps_the_id_through_a_bytetrack_switch():
+    from qwerty.tracking.stitcher import IdStitcher
+
+    def script(i):
+        x = float(100 + 2 * i)
+        tid = 1 if i < 6 else 9
+        return [{"bbox": [x, 100.0, x + 40, 200.0], "score": 0.9, "class_id": 0, "class_name": "person",
+                 "track_id": tid}]
+
+    p = Perception(SearchConfig(), ["person"], detector=FakeDetector(script))
+    p.stitcher = IdStitcher()
+    p.configure(640, 480, 30.0)
+    frame = np.zeros((480, 640, 3), np.uint8)
+    for i in range(10):
+        tracks = p.step(TimedFrame(frame, i / 30, i))
+    [t] = tracks
+    assert t["id"] == 1 and t["hits"] == 10 and len(t["box_history"]) == 10
