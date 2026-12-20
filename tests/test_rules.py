@@ -291,6 +291,15 @@ def test_proximity_still_people_never_fire():
     assert first_hit(run(engine(["person"], [rule]), one_moves)) == pytest.approx(MOVED_AT + 1.0)
 
 
+def test_proximity_still_people_under_other_names_never_fire():
+    # Compiled plans may name people "man" or "pedestrian"; they still need to move to interact.
+    for name in ("man", "pedestrian"):
+        still = [[{**swaying(1, 400, i, still=True), "class_name": name},
+                  {**swaying(2, 430, i, still=True), "class_name": name}] for i in range(120)]
+        rule = FastRule(type="proximity_interaction", subject=name)
+        assert first_hit(run(engine([name], [rule]), still)) is None
+
+
 def test_proximity_object_pair_needs_no_motion():
     # Only person-person pairs need motion: a still knife next to a still person still counts.
     frames = [[person(1, [400, 200, 440, 300], age=30), obj(2, "knife", [430, 250, 450, 270], age=30)]] * 40

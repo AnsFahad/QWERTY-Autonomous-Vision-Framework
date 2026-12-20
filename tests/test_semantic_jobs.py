@@ -134,6 +134,12 @@ def test_interaction_trigger_needs_the_pair_to_move():
     assert "interaction" not in [k for _, k in gate_run(moving, seconds=5, tracks_fn=lost)]
 
 
+def test_close_pair_under_other_person_names_is_an_interaction():
+    men = lambda i: [{**p, "class_name": "man"} for p in CLOSE_PAIR(i)]
+    got = gate_run(moving, seconds=3, tracks_fn=men)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "interaction")]
+
+
 def test_still_close_pair_only_heartbeats():
     got = gate_run(lambda i: tf(i), tracks_fn=CLOSE_PAIR)
     assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (30.0, "heartbeat")]
