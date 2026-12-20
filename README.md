@@ -1,6 +1,6 @@
 # QWERTY: Autonomous Vision Framework
 
-Find incidents in video by describing them in plain words, by showing a reference photo, or both. QWERTY runs a local detector, tracker and depth model on every frame, and calls a vision-language model (VLM) only to read the prompt, check candidates and look for actions the local rules cannot express.
+Find incidents in video by describing them in plain words, by showing a reference photo, or both. QWERTY runs a local detector, tracker and monocular depth estimate on every frame, and calls a vision-language model (VLM) only to read the prompt, describe the reference photo, check candidates and look for actions the local rules cannot express.
 
 ```bash
 python scripts/qwerty_search.py --video clip.mp4 --prompt "car collision" --camera cctv --local-only
@@ -14,7 +14,7 @@ The repository also holds [v1](#v1-native-tracker-and-collision-tools): a C++ hi
 
 - **Three ways to search:** fast local rules (collisions, missing helmets, loitering, zone entry, abandoned objects and more), a reference photo of one vehicle or person, and VLM scans for anything else.
 - **Runs on a small GPU:** about 29 frames per second at 1080p on an RTX 3050 Laptop with 4 GB.
-- **Works offline:** with `--local-only` no frame leaves the machine.
+- **Works offline:** with `--local-only` no frame leaves the machine (the first run downloads the model weights).
 - **Two VLM providers:** the default provider or Google Gemini, chosen by the model id.
 - **Fails safe:** if the VLM cannot check a candidate, it is kept and labelled unverified. A spend cap and rate limits bound every run.
 - **Ways to run it:** command line, HTTP jobs API with a web page, or Docker.
@@ -56,6 +56,7 @@ flowchart TD
     VLM -->|confirmed| Log["Incident log<br/>merges repeats into episodes"]
     VLM -->|rejected| Rejected["rejected.jsonl"]
     Verify -->|no VLM or failed check: kept, unverified| Log
+    Scan -->|no VLM: interaction or speed, unverified| Log
     Log --> Reports["incidents.json / csv / jsonl, snapshots, summary.json"]
 ```
 
@@ -65,7 +66,7 @@ The frame loop never waits for the VLM: candidates and samples are queued, and t
 
 ## Installation & Setup
 
-Needs Python 3.10+ and, for real-time speed, an NVIDIA GPU with CUDA.
+Needs Python 3.10 to 3.12, git and, for real-time speed, an NVIDIA GPU with CUDA.
 
 ```bash
 # GPU builds of PyTorch first (CUDA 12.1), then the rest
@@ -77,7 +78,7 @@ Model weights are downloaded on first use.
 
 To check or scan with a VLM, set a key in the environment: `ANTHROPIC_API_KEY` for the default provider, or `GEMINI_API_KEY` for Google. Without one, use `--local-only`.
 
-The C++ engine is only needed for the v1 tools and `--tracker historical_iou` (without it, a Python fallback is used):
+The C++ engine is only needed for the v1 tools and `--tracker historical_iou` (without it, a Python fallback is used). Building it needs a C++17 compiler; `build_cpp.ps1` expects MSYS2 UCRT64 GCC:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build_cpp.ps1
@@ -176,7 +177,7 @@ On Google's free tier, the content you send may be used to improve Google's prod
 - Depth comes from a monocular model and is unreliable beyond about 50 m. The dashcam collision rule ignores pairs whose depth is saturated, so far-off collisions are not reported in that mode.
 - The detector is checked against YOLOv8n on one overpass clip (recall of its car boxes 0.96). It is not yet measured against hand-labelled ground truth, and small or partly hidden vehicles are missed more often.
 - The synthetic collision clip tests the rules and trackers, not the detector: its cars are drawings that real detectors do not see. See `eval/README.md` to score your own labelled clips.
-- Without a VLM, `semantic_action` prompts find nothing, and other incidents stay unverified, so expect more false positives.
+- Without a VLM, `semantic_action` prompts cannot be judged: expect unverified generic incidents (people present, interaction or speed activity). Other incidents stay unverified too, so expect more false positives.
 - A scan that fails (timeout, rate limit, budget, server error), is dropped from a full queue or is still waiting when the run ends leaves that stretch of video unchecked. A run that finishes prints a warning with the count; after Ctrl+C, see `failed_scans` and `dropped_scans` in `summary.json`.
 - The `max` preset is too slow for live sources on a 4 GB GPU.
 
@@ -209,7 +210,8 @@ The image runs the `qwerty_search` command line by default. Weights, videos and 
 docker build -t qwerty:latest .
 
 # CLI (GPU; weights and video mounted read-only, results in ./runs)
-docker run --rm --gpus all -v "$PWD/runs:/app/runs" -v "$PWD/yolov8s-world.pt:/app/yolov8s-world.pt:ro" -v "$PWD/assets:/data:ro" qwerty:latest --video /data/realtime.mp4 --prompt "car collision" --local-only
+# yolov8s-world.pt must already be in this folder; a run outside Docker downloads it
+docker run --rm --gpus all -v "$PWD/runs:/app/runs" -v "$PWD/yolov8s-world.pt:/app/yolov8s-world.pt:ro" -v "$PWD/clip.mp4:/data/clip.mp4:ro" qwerty:latest --video /data/clip.mp4 --prompt "car collision" --local-only
 
 # API (host side bound to 127.0.0.1; a token is required whenever the port is published)
 docker run --rm --gpus all -p 127.0.0.1:8000:8000 -e QWERTY_API_TOKEN -v "$PWD/runs:/app/runs" --entrypoint uvicorn qwerty:latest qwerty.api.server:app --host 0.0.0.0 --port 8000
@@ -400,6 +402,6 @@ qwerty/
 
 ```bash
 python -m pytest -q tests -m "not slow and not live"   # no GPU, network or key needed
-python -m pytest -q tests -m slow                      # GPU models and a real clip in assets/
+python -m pytest -q tests -m slow                      # GPU, model weights and assets/realtime.mp4 (not in the repository)
 QWERTY_LIVE_API=1 python -m pytest -q tests -m live    # real VLM calls
 ```
