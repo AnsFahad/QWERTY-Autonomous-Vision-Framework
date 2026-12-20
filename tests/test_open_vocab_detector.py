@@ -222,3 +222,12 @@ def test_cache_is_written_through_a_unique_temp_file(tmp_path):
     ovd._save_atomically(Model(), target)
     assert target.read_bytes() == b"weights" and len(set(used)) == 2
     assert not [p for p in tmp_path.iterdir() if p != target]
+
+
+def test_one_object_named_twice_is_one_box(monkeypatch):
+    # synonyms such as car / suv / vehicle must not give one object two boxes
+    det = make_detector(monkeypatch)
+    det.detect(FRAME)
+    assert det.model_stub.kwargs["agnostic_nms"] is True
+    det.track(FRAME)
+    assert det.model_stub.kwargs["agnostic_nms"] is True
