@@ -132,3 +132,40 @@ def test_real_weights_fit_in_two_gigabytes():
     p = model.score(np.zeros((4, 16, 3, 256, 256), np.float32))
     assert p.shape == (4,)
     assert torch.cuda.max_memory_allocated() < 2 * 2**30
+
+
+# --- converting the original checkpoint ---------------------------------------------------------------------
+
+def _original_checkpoint(path: Path, net, **overrides):
+    """A checkpoint laid out like the BADAS-Open release: weights under 'model' (with the predictor also
+    registered at top level), training settings in an argparse Namespace under 'config', optimizer state."""
+    import argparse
+    sd = dict(net.state_dict())
+    sd.update({k.replace("backbone.predictor.", "predictor.", 1): v for k, v in net.state_dict().items()
+               if k.startswith("backbone.predictor.")})
+    settings = dict(temporal_method="attention", head_type="mlp", predictor_combination_method="concat",
+                    model_name="facebook/vjepa2-vitl-fpc16-256-ssv2", **HEAD)
+    settings.update(overrides)
+    torch.save({"model": sd, "config": argparse.Namespace(**settings), "optimizer": {"state": {}}, "epoch": 1}, path)
+
+
+def test_convert_original_checkpoint_scores_the_same(tmp_path):
+    torch.manual_seed(0)
+    net = cm.build_network(TINY, HEAD).eval()
+    src, dst = tmp_path / "orig.pth", tmp_path / "out.safetensors"
+    _original_checkpoint(src, net)
+    cm.convert_checkpoint(src, dst, TINY, source="test")
+    x = np.random.default_rng(3).normal(size=(2, 4, 3, 32, 32)).astype(np.float32)
+    with torch.no_grad():
+        ref = torch.softmax(net(torch.from_numpy(x)) / cm.TEMPERATURE, 1)[:, 1].numpy()
+    np.testing.assert_allclose(cm.CrashModel(dst, device="cpu", half=False).score(x), ref, atol=1e-5)
+
+
+@pytest.mark.parametrize("override", [{"head_type": "attention"}, {"temporal_method": "lstm"},
+                                      {"predictor_combination_method": "weighted_sum"}])
+def test_convert_refuses_a_different_architecture(tmp_path, override):
+    net = cm.build_network(TINY, HEAD)
+    src = tmp_path / "orig.pth"
+    _original_checkpoint(src, net, **override)
+    with pytest.raises(cm.CrashModelError):
+        cm.convert_checkpoint(src, tmp_path / "out.safetensors", TINY)

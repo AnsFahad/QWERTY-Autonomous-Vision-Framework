@@ -178,3 +178,33 @@ class CrashModel:
             x = torch.from_numpy(np.ascontiguousarray(windows)).to(self.device, self._dtype)
             logits = net(x).float()
             return torch.softmax(logits / TEMPERATURE, dim=1)[:, 1].cpu().numpy()
+
+
+HEAD_KEYS = ("num_classes", "temporal_num_heads", "head_hidden_dim", "head_num_layers", "use_future_prediction",
+             "future_prediction_seconds", "frame_count", "original_fps")
+SUPPORTED = {"head_type": "mlp", "temporal_method": "attention", "predictor_combination_method": "concat"}
+
+
+def convert_checkpoint(src: str | Path, dst: str | Path, backbone_cfg: dict, source: str = "") -> dict:
+    """Turn the original BADAS-Open .pth into our safetensors file, reading the pickle safely.
+    Keeps only the tensors the network uses (no optimizer state, no duplicate predictor); returns the head
+    settings. Refuses a checkpoint trained with a different head, pooling or token combination."""
+    from qwerty.models.safe_checkpoint import read_checkpoint, state_dict_and_config
+
+    sd, settings = state_dict_and_config(read_checkpoint(src))
+    for key, want in SUPPORTED.items():
+        if key == "predictor_combination_method" and not settings.get("use_future_prediction"):
+            continue
+        if settings.get(key, want) != want:
+            raise CrashModelError(f"unsupported checkpoint: {key}={settings.get(key)!r}, expected {want!r}")
+    head = {k: settings[k] for k in HEAD_KEYS if k in settings}
+    net = build_network(backbone_cfg, head)
+    wanted = net.state_dict()
+    missing = [k for k in wanted if k not in sd]
+    if missing:
+        raise CrashModelError(f"checkpoint lacks {len(missing)} tensors, e.g. {missing[:3]}")
+    bad = [k for k in wanted if tuple(sd[k].shape) != tuple(wanted[k].shape)]
+    if bad:
+        raise CrashModelError(f"checkpoint shapes differ for {len(bad)} tensors, e.g. {bad[:3]}")
+    write_weights(dst, {k: sd[k] for k in wanted}, backbone_cfg, head, source)
+    return head

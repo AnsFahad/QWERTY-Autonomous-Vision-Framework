@@ -55,3 +55,6 @@ output/
 # v2 run outputs
 runs/
 *.jsonl
+
+# optional model weights (scripts/fetch_crash_model.py)
+models_cache/
