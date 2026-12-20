@@ -58,54 +58,69 @@ class ScanGate:
         self.cfg = cfg
         self._next_check: float | None = None
         self._last_scan: float | None = None
+        self._last_check: float | None = None
+        # Latest box of each live track, and union box of each close person pair, since the last check.
+        self._boxes: dict = {}
+        self._pairs: dict = {}
         self._thumbs: deque[tuple[float, np.ndarray, float]] = deque()  # (t, thumbnail, thumb px per source px)
 
     def due(self, tf: TimedFrame, tracks: list[dict]) -> str | None:
         t = float(tf.t_sec)
         if self._next_check is None:
             self._next_check = t
-        # Thumbnails are only needed shortly before a check.
-        if tf.frame is not None and t >= self._next_check - MOTION_LAG_SEC - 0.1 - _EPS:
+        if tf.frame is not None:
+            # Every frame since the last check counts: a pause at the check instant must not hide the window.
             src_w = tf.orig_size[0] if tf.orig_size else tf.frame.shape[1]
             thumb = _thumb(tf.frame)
             self._thumbs.append((t, thumb, thumb.shape[1] / float(src_w)))
-            while self._thumbs and self._thumbs[0][0] < t - MOTION_LAG_SEC - 0.5:
-                self._thumbs.popleft()
+        live = [tr for tr in tracks if tr.get("time_since_update", 0) == 0]
+        for n, tr in enumerate(live):
+            self._boxes[tr.get("id", -1 - n)] = tr["bbox"]
+        self._pairs.update(_close_pairs(live))
         if t < self._next_check - _EPS:
             return None
+        start = self._last_check if self._last_check is not None else t - MOTION_LAG_SEC
+        self._last_check = t
         self._next_check = t + self.cfg.sample_interval_sec
-        trigger = self._trigger(t, tracks)
+        trigger = self._trigger(t, start, tracks)
+        self._boxes, self._pairs = {}, {}
+        while self._thumbs and self._thumbs[0][0] < t - MOTION_LAG_SEC - 0.3:
+            self._thumbs.popleft()
         if trigger is not None:
             self._last_scan = t
         return trigger
 
-    def _trigger(self, t: float, tracks: list[dict]) -> str | None:
+    def _trigger(self, t: float, start: float, tracks: list[dict]) -> str | None:
         live = [tr for tr in tracks if tr.get("time_since_update", 0) == 0]
-        diff = self._diff(t)
-        if diff is not None and any(_region_motion(diff, box) > self.cfg.motion_threshold
-                                    for box in _close_pair_boxes(live)):
+        diffs = self._diffs(t, start)
+        boxes = list(self._boxes.values())
+        if any(_region_motion(d, box) > self.cfg.motion_threshold for d in diffs for box in self._pairs.values()):
             return "interaction"
         if any((s := normalized_speed(tr)) is not None and s > SPEED_TRIGGER for tr in live):
             return "speed"
-        if diff is not None and (float(np.mean(diff[0])) > self.cfg.motion_threshold
-                                 or any(_region_motion(diff, tr["bbox"]) > self.cfg.motion_threshold for tr in live)):
+        if any(float(np.mean(d[0])) > self.cfg.motion_threshold
+               or any(_region_motion(d, box) > self.cfg.motion_threshold for box in boxes) for d in diffs):
             return "motion"
         if self._last_scan is None or t - self._last_scan >= self.cfg.heartbeat_sec - _EPS:
             return "heartbeat"
         return None
 
-    def _diff(self, t: float) -> tuple[np.ndarray, float] | None:
-        """Abs diff of the thumbnail now vs MOTION_LAG_SEC ago, with its scale; None when either is missing."""
-        if len(self._thumbs) < 2 or self._thumbs[-1][0] < t - _EPS:
-            return None
-        _, now, scale = self._thumbs[-1]
-        older = [(ts, th) for ts, th, _ in self._thumbs if ts <= t - MOTION_LAG_SEC + _EPS]
-        if not older or older[-1][0] < t - MOTION_LAG_SEC - 0.25:
-            return None
-        prev = older[-1][1]
-        if prev.shape != now.shape:
-            return None
-        return cv2.absdiff(now, prev), scale
+    def _diffs(self, t: float, start: float) -> list[tuple[np.ndarray, float]]:
+        """Abs diffs, with their scale, of each thumbnail in (start, t] vs the one MOTION_LAG_SEC earlier.
+
+        Both thumbnails of a pair lie at or after `start`, so a change already seen by the last check
+        is not counted again."""
+        thumbs = [x for x in self._thumbs if start - _EPS <= x[0] <= t + _EPS]
+        out = []
+        j = 0
+        for ts, now, scale in thumbs:
+            while j + 1 < len(thumbs) and thumbs[j + 1][0] <= ts - MOTION_LAG_SEC + _EPS:
+                j += 1
+            pt, prev, _ = thumbs[j]
+            if pt > ts - MOTION_LAG_SEC + _EPS or pt < ts - MOTION_LAG_SEC - 0.25 or prev.shape != now.shape:
+                continue
+            out.append((cv2.absdiff(now, prev), scale))
+        return out
 
 
 def _region_motion(diff: tuple[np.ndarray, float], box) -> float:
@@ -126,17 +141,18 @@ def _thumb(frame: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
 
 
-def _close_pair_boxes(live: list[dict]) -> list[list[float]]:
-    """Union boxes of `person` pairs whose centre distance is under INTERACTION_RATIO mean box heights."""
-    people = [tr["bbox"] for tr in live if tr.get("class_name") == "person"]
-    out = []
-    for i, a in enumerate(people):
-        for b in people[i + 1:]:
+def _close_pairs(live: list[dict]) -> dict:
+    """Union boxes of `person` pairs whose centre distance is under INTERACTION_RATIO mean box heights,
+    keyed by the pair's track ids."""
+    people = [(tr.get("id", -1 - n), tr["bbox"]) for n, tr in enumerate(live) if tr.get("class_name") == "person"]
+    out = {}
+    for i, (ia, a) in enumerate(people):
+        for ib, b in people[i + 1:]:
             ca = ((a[0] + a[2]) / 2, (a[1] + a[3]) / 2)
             cb = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
             mean_h = ((a[3] - a[1]) + (b[3] - b[1])) / 2
             if mean_h > 0 and np.hypot(ca[0] - cb[0], ca[1] - cb[1]) / mean_h < INTERACTION_RATIO:
-                out.append([min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])])
+                out[tuple(sorted((ia, ib)))] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
     return out
 
 

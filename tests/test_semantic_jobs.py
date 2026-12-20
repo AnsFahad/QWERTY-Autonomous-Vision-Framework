@@ -87,6 +87,25 @@ def test_motion_trigger():
     assert all(k != "motion" for t, k in got if t >= 12.0)  # steady again
 
 
+def test_motion_between_checks_triggers():
+    # Movement from 1.0 to 1.3 s; both check instants (0 s, 2 s) and 1.5 s are still.
+    got = gate_run(lambda i: tf(i, value=200 if 30 <= i < 40 else 90), seconds=3)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "motion")]
+
+
+def test_close_pair_moving_between_checks_is_an_interaction():
+    burst = lambda i: moving(i) if 33 <= i < 45 else tf(i)
+    got = gate_run(burst, seconds=3, tracks_fn=CLOSE_PAIR)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "interaction")]
+
+
+def test_track_lost_at_the_check_still_counts_for_its_window():
+    box = (300, 200, 340, 280)
+    seen = lambda i: [person(1, list(box))] if 30 <= i < 50 else []  # lost again before the 2 s check
+    got = gate_run(lambda i: moving(i, box) if 30 <= i < 50 else tf(i), seconds=3, tracks_fn=seen)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "motion")]
+
+
 def test_checks_only_every_sample_interval():
     g = ScanGate(SemanticConfig(sample_interval_sec=2.0, heartbeat_sec=0.0))
     trig = [g.due(tf(i), []) for i in range(120)]
