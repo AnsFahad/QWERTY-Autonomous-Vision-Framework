@@ -31,6 +31,10 @@ ZERO_SHOT_MIN_PROB = 0.15
 ZERO_SHOT_LOGIT_SCALE = 100.0
 CLASSIFY_TIMEOUT_SEC = 30.0
 FP32_MIN_VRAM_GB = 6.0
+# A matched track whose similarity drifts below the exit level (pose and framing change as a person walks)
+# stays matched while it is still the most similar track in view and above this floor. On a real clip the
+# target drifted to 0.60 while the person beside him stayed near 0.55.
+MATCH_HOLD_FLOOR = 0.5
 
 CLASSIFY_SYSTEM = (
     "You assist a public-safety monitoring system. Given a reference photo, name what an "
@@ -240,7 +244,8 @@ class VisualMatcher:
     def _decide(self, tf: TimedFrame, tr: dict, st: _Track) -> None:
         cfg, tid, t = self.cfg, tr["id"], tf.t_sec
         if st.matched:
-            if st.ema < cfg.sim_threshold - cfg.exit_margin:
+            leads = st.ema > max((e for k, (_, e) in self._competitors.items() if k != tid), default=0.0)
+            if st.ema < cfg.sim_threshold - cfg.exit_margin and not (leads and st.ema >= MATCH_HOLD_FLOOR):
                 self.on_episode(EpisodeUpdate(("visual_match", tid), "exit", st.last_match_t))
                 del self._tracks[tid]
                 return
@@ -250,10 +255,14 @@ class VisualMatcher:
         if st.ema < cfg.sim_threshold or st.n < 2:
             return
         others = [e for k, (_, e) in self._competitors.items() if k != tid]
-        if st.ema - (max(others) if others else 0.0) < cfg.margin:
-            return
+        best_other = max(others) if others else 0.0
         needs_vlm = False
-        if len(others) < cfg.min_competitors:
+        if st.ema - best_other < cfg.margin:
+            # Too close to call by similarity alone: only the clear leader may go to a side-by-side VLM check.
+            if not self.vlm_available or st.ema <= best_other:
+                return
+            needs_vlm = True
+        elif len(others) < cfg.min_competitors:
             if self.vlm_available:
                 needs_vlm = True
             elif st.ema < cfg.solo_threshold:
