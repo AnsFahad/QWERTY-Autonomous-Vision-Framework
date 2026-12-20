@@ -274,6 +274,20 @@ def test_match_verdict_mapping():
     assert r2.rejected and not r2.verdict.is_anomaly
 
 
+def test_unchecked_close_call_match_has_low_confidence():
+    # A close call was sent to the VLM because similarity alone could not decide it; unchecked, it must
+    # not look as sure as a clear match.
+    ref = np.zeros((50, 50, 3), np.uint8)
+    clear = map_result(build_verify_job(match_candidate(), plan(), reference=ref), result(error="timeout"), plan(),
+                       True)
+    close = match_candidate()
+    close.close_call = True
+    near = map_result(build_verify_job(close, plan(), reference=ref), result(error="timeout"), plan(), True)
+    assert (clear.verdict.confidence, clear.verdict.severity) == (0.5, "medium")
+    assert (near.verdict.confidence, near.verdict.severity) == (0.3, "low")
+    assert near.verdict.verification_status == "unverified_deterministic_fallback" and not near.rejected
+
+
 def test_offline_motion_only_emits_nothing():
     for trig in ("motion", "heartbeat"):
         assert map_result(scan_job(trig), result(error="local_only"), plan(), True) is None

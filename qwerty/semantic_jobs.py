@@ -348,8 +348,9 @@ def _unverified(job: Job, error: str) -> VerifiedResult | None:
             verification_status="unverified_deterministic_fallback")
         return VerifiedResult(c, verdict, job.image, False, error)
     c = job.candidate
-    verdict = IncidentVerdict(
-        is_anomaly=True, mode=c.mode, anomaly_type=c.anomaly_type, severity="medium", confidence=0.5,
+    verdict = IncidentVerdict(  # an unchecked close call must not look as sure as a clear hit
+        is_anomaly=True, mode=c.mode, anomaly_type=c.anomaly_type, severity="low" if c.close_call else "medium",
+        confidence=0.3 if c.close_call else 0.5,
         reasoning=f"not verified: {error}", evidence_timestamp=format_timestamp(c.t_sec),
         verification_status="unverified_deterministic_fallback")
     return VerifiedResult(c, verdict, job.image, False, error)

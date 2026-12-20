@@ -258,7 +258,8 @@ class VisualMatcher:
         others = [e for k, (_, e) in self._competitors.items() if k != tid]
         best_other = max(others) if others else 0.0
         needs_vlm = False
-        if st.ema - best_other < cfg.margin:
+        close_call = st.ema - best_other < cfg.margin
+        if close_call:
             # Too close to call by similarity alone: only the clear leader may go to a side-by-side VLM check.
             if not self.vlm_available or st.ema <= best_other:
                 return
@@ -273,7 +274,7 @@ class VisualMatcher:
             candidate_id=next_candidate_id(), mode="visual_match", anomaly_type="visual_match", track_ids=(tid,),
             episode_key=("visual_match", tid), t_sec=t, start_sec=st.first_t, frame_idx=tf.frame_idx,
             bbox=[float(v) for v in tr["bbox"]], detail=f"similarity {st.ema:.3f}", strip=[strip_copy(tf)],
-            similarity=st.ema, wall_clock=tf.wall_clock, needs_vlm=needs_vlm))
+            similarity=st.ema, wall_clock=tf.wall_clock, needs_vlm=needs_vlm, close_call=close_call))
 
     def _exit_gone(self, t: float) -> None:
         for tid, st in list(self._tracks.items()):

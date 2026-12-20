@@ -153,6 +153,7 @@ def test_close_runner_up_goes_to_the_vlm():
     m, _, got, _ = make(vlm_available=True)
     run(m, [pair] * 60)
     assert [c.track_ids for c in got] == [(1,)] and got[0].needs_vlm  # only the leader, and only once
+    assert got[0].close_call
     off, _, got_off, _ = make(vlm_available=False)
     run(off, [pair] * 60)
     assert got_off == []  # without the VLM the margin still decides
