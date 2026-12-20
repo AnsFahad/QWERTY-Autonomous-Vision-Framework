@@ -497,7 +497,11 @@ Other limitations:
   (people present, interaction or speed activity), and more false positives overall.
 - A scan that fails, is dropped from a full queue or is still waiting when the run ends leaves
   that stretch of video unchecked. The run prints a warning with the count; see `failed_scans`
-  and `dropped_scans` in `summary.json`.
+  and `dropped_scans` in `summary.json`. Recorded files keep up to 100 waiting scans and wait for
+  each one, so they are dropped only on live sources or very long files; a 30 s clip takes about
+  1–2 minutes with scans on.
+- Free-tier Gemini quotas are counted per model and per day. When a model's quota is used up,
+  every call to it is refused until the reset; switch to another model or use a paid key.
 - The `max` preset is too slow for live sources on a 4 GB GPU.
 
 ---
