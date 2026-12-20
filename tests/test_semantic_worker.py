@@ -273,3 +273,59 @@ def test_scans_use_the_scan_effort_and_verification_its_own(fake_vlm):
     w.stop()
     efforts = {r.lane: r.effort for r in fake_vlm.requests}
     assert efforts == {"scan": "low", "verify": "high"}
+
+
+def _scanned(vlm, **sem):
+    w = make_worker(vlm, heartbeat_sec=0.0, sample_interval_sec=0.1, **sem)
+    w.start()
+    feed(w, 30)
+    w.drain(5.0)
+    w.stop()
+    return w.stats()
+
+
+def test_unanswered_scans_are_counted(fake_vlm):
+    fake_vlm.always(None, error="timeout")
+    s = _scanned(fake_vlm)
+    assert s["scans"] > 0 and s["failed_scans"] == s["scans"]
+
+
+def test_answered_scans_are_not_counted_as_failed(fake_vlm):
+    fake_vlm.always(verdict(False))
+    s = _scanned(fake_vlm)
+    assert s["scans"] > 0 and s["failed_scans"] == 0
+
+
+def test_local_only_scans_are_not_failures(fake_vlm):
+    """The user asked for no VLM; that is not a failed call."""
+    fake_vlm.always(None, error="local_only")
+    s = _scanned(fake_vlm)
+    assert s["scans"] > 0 and s["failed_scans"] == 0
+
+
+def test_scans_cut_off_by_the_drain_are_counted_as_failed(fake_vlm):
+    from concurrent.futures import ThreadPoolExecutor
+    fake_vlm.delay = 1.0
+    fake_vlm.always(verdict(False))
+    w = make_worker(fake_vlm, executor_factory=ThreadPoolExecutor, heartbeat_sec=0.0, sample_interval_sec=0.1)
+    feed(w, 30)  # fills the scan lane before the dispatcher starts
+    queued = len(w._scan_q)
+    assert queued > 1
+    w.start()
+    w.drain(0.1)
+    w.stop()
+    s = w.stats()
+    assert s["scans"] == queued and s["failed_scans"] == queued
+
+
+def test_a_scan_the_executor_refuses_is_counted(fake_vlm):
+    class Refusing(SyncExecutor):
+        def submit(self, fn, *args, **kwargs):
+            raise RuntimeError("can't start new thread")
+
+    w = make_worker(fake_vlm, executor_factory=Refusing, heartbeat_sec=0.0, sample_interval_sec=0.1)
+    feed(w, 30)
+    w.start()
+    assert wait_for(lambda: w.stats()["failed_scans"] > 0)
+    w.stop()
+    assert w.stats()["scans"] == w.stats()["failed_scans"]

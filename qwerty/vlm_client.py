@@ -3,6 +3,9 @@
 Every call is structured-output, budgeted and rate-limited per lane, and never raises: any failure
 comes back as a VLMResult with value None and an error code, so callers can degrade to
 `unverified_deterministic_fallback`.
+
+Two providers: the default one, and Google (AI Studio) for model ids that start with "gemini". Each lane
+uses the provider of its model, with the same budget, rate limits and failure handling.
 """
 
 from __future__ import annotations
@@ -10,7 +13,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
-
+import os
 import threading
 import time
 from collections import deque
@@ -19,6 +22,7 @@ from pathlib import Path
 from typing import Any, Generic, Literal, TypeVar, get_args
 
 import cv2
+import httpx
 import numpy as np
 import pydantic
 
@@ -29,18 +33,41 @@ try:
 except ImportError:  # the client then reports itself unavailable
     anthropic = None  # type: ignore[assignment]
 
+try:
+    from google import genai
+    from google.genai import errors as genai_errors
+    from google.genai import types as genai_types
+except ImportError:  # lanes on a Google model then report themselves unavailable
+    genai = genai_errors = genai_types = None  # type: ignore[assignment]
+
+try:
+    import httpx2  # what the Google library sends requests with; its errors are not httpx errors
+except ImportError:
+    httpx2 = None  # type: ignore[assignment]
+
+_HTTP_LIBS = tuple(lib for lib in (httpx, httpx2) if lib is not None)
+HTTP_TIMEOUTS = tuple(lib.TimeoutException for lib in _HTTP_LIBS)
+HTTP_ERRORS = tuple(lib.HTTPError for lib in _HTTP_LIBS)
+
 log = logging.getLogger(__name__)
 
 T = TypeVar("T")
 Lane = Literal["compile", "classify", "verify", "scan"]
 LANES: tuple[str, ...] = get_args(Lane)
+Provider = Literal["default", "google"]
 
-# USD per million (input, output) tokens.
+# USD per million (input, output) tokens. Google rows are the paid rates after the 2026 promotion ends;
+# free-tier calls are counted at these rates too, so the budget errs high.
 PRICES: dict[str, tuple[float, float]] = {
     "claude-opus-5-5": (4.0, 20.0),
     "claude-sonnet-5-5": (2.0, 10.0),
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-opus-5": (5.0, 25.0),
+    "gemini-3.8-flash": (1.50, 7.50),
+    "gemini-3.6-flash": (1.50, 7.50),
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-4-neon": (3.0, 15.0),
+    "gemini-4-carbon": (4.0, 20.0),
 }
 FALLBACK_MODELS: frozenset[str] = frozenset({"claude-opus-5-5", "claude-sonnet-5-5"})
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
@@ -49,6 +76,22 @@ IMAGE_TOKEN_ESTIMATE = 1600
 JPEG_QUALITY = 90
 RATE_WINDOW_SEC = 60.0
 RATE_POLL_SEC = 0.25
+
+GOOGLE_MODEL_PREFIX = "gemini"
+GOOGLE_KEY_VARS = ("GOOGLE_API_KEY", "GEMINI_API_KEY")
+GOOGLE_THINKING = {"minimal": "MINIMAL", "low": "LOW", "medium": "MEDIUM", "high": "HIGH", "xhigh": "XHIGH",
+                   "max": "XHIGH"}
+# Finish and block reasons that mean the model declined or was stopped by a content filter.
+GOOGLE_REFUSALS = frozenset({"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION", "IMAGE_SAFETY",
+                             "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION", "MODEL_ARMOR", "JAILBREAK"})
+# JSON-schema keywords the Google API accepts in `response_json_schema`.
+GOOGLE_SCHEMA_KEYS = frozenset({"$id", "$defs", "$ref", "$anchor", "type", "format", "title", "description", "enum",
+                                "items", "prefixItems", "minItems", "maxItems", "minimum", "maximum", "anyOf",
+                                "oneOf", "properties", "additionalProperties", "required", "propertyOrdering"})
+
+
+def provider_for(model: str) -> Provider:
+    return "google" if model.lower().startswith(GOOGLE_MODEL_PREFIX) else "default"
 
 
 def price_for(model: str | None) -> tuple[float, float]:
@@ -74,12 +117,54 @@ class VLMResult(Generic[T]):
     latency_sec: float
 
 
-def _encode_image(img: np.ndarray) -> dict[str, Any]:
+def _jpeg(img: np.ndarray) -> bytes:
     ok, buf = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), JPEG_QUALITY])
     if not ok:
         raise ValueError("JPEG encoding failed")
-    data = base64.standard_b64encode(buf.tobytes()).decode("ascii")
+    return buf.tobytes()
+
+
+def _encode_image(img: np.ndarray) -> dict[str, Any]:
+    data = base64.standard_b64encode(_jpeg(img)).decode("ascii")
     return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}
+
+
+def _google_schema(schema: Any) -> dict:
+    """JSON schema of `schema`, reduced to the keywords the Google API accepts."""
+    return _reduce_schema(pydantic.TypeAdapter(schema).json_schema())
+
+
+def _reduce_schema(node: Any) -> Any:
+    if isinstance(node, list):
+        return [_reduce_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node:  # nothing but $-keywords may sit beside a reference
+        return {k: v for k, v in node.items() if k.startswith("$")}
+    out: dict[str, Any] = {}
+    for key, value in node.items():
+        if key == "const":
+            out.setdefault("enum", [value])
+        elif key in ("properties", "$defs"):
+            out[key] = {name: _reduce_schema(sub) for name, sub in value.items()}
+        elif key in ("enum", "required", "propertyOrdering"):
+            out[key] = value
+        elif key in GOOGLE_SCHEMA_KEYS:
+            out[key] = _reduce_schema(value)
+    return out
+
+
+def _enum_name(value: Any) -> str | None:
+    if value is None:
+        return None
+    return getattr(value, "name", None) or str(value)
+
+
+def _validate(text: str, schema: type[T]) -> T | None:
+    try:
+        return pydantic.TypeAdapter(schema).validate_json(text)
+    except pydantic.ValidationError:
+        return None
 
 
 def _has_credentials(client: object) -> bool:
@@ -91,11 +176,13 @@ def _has_credentials(client: object) -> bool:
 class VLMClient:
     def __init__(self, cfg: VLMConfig, client: object | None = None, call_log: Path | None = None) -> None:
         self.cfg = cfg
-        self._client = client
+        self._client = client  # injected: used for every provider
+        self._clients: dict[str, object] = {}
+        self._unavailable: dict[str, str] = {}
         self.call_log = Path(call_log) if call_log else None
+        # False once the main model's provider cannot be used; a scan-only provider fails just its lane.
         self.available = not cfg.local_only
         self.last_error: str | None = None
-        self._unavailable_reason = "unavailable"
         self._lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._spent = {lane: 0.0 for lane in LANES}
@@ -113,9 +200,10 @@ class VLMClient:
         model = self._model_for(lane)
         if self.cfg.local_only:
             return self._fail("local_only", model)
-        client = self._get_client()
+        provider = provider_for(model)
+        client = self._get_client(provider)
         if client is None:
-            return self._fail(self._unavailable_reason, model)
+            return self._fail(self._unavailable.get(provider, "unavailable"), model)
 
         reserve = self.reservation_usd(system, text, len(images), lane)
         if not self._reserve(lane, reserve):
@@ -127,25 +215,19 @@ class VLMClient:
         max_tokens = self.cfg.max_tokens_compile if lane == "compile" else self.cfg.max_tokens_verify
         start = time.monotonic()
         try:
-            content = [_encode_image(img) for img in images]
-            content.append({"type": "text", "text": text})
-            kwargs: dict[str, Any] = dict(
-                model=model,
-                max_tokens=max_tokens,
-                system=system,
-                messages=[{"role": "user", "content": content}],
-                output_config={"effort": effort,
-                               "format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}},
-                timeout=timeout_sec,
-            )
-            if model in FALLBACK_MODELS:
-                kwargs["betas"] = [FALLBACK_BETA]
-                kwargs["fallbacks"] = "default"
+            if provider == "google":
+                request = self._google_request(model, system, text, images, schema, effort, timeout_sec,
+                                               max_tokens)
+                send = client.models.generate_content  # type: ignore[attr-defined]
+            else:
+                request = self._default_request(model, system, text, images, schema, effort, timeout_sec,
+                                                max_tokens)
+                # `create`, not `parse`: `parse` validates the text before returning, which loses the stop
+                # reason and the usage of a cut-off or refused reply.
+                send = client.beta.messages.create  # type: ignore[attr-defined]
             with self._lock:
                 self._calls[lane] += 1
-            # `create`, not `parse`: `parse` validates the text before returning, which loses the stop
-            # reason and the usage of a cut-off or refused reply.
-            response = client.beta.messages.create(**kwargs)  # type: ignore[attr-defined]
+            response = send(**request)
         except Exception as exc:  # noqa: BLE001 - every failure degrades
             self._release(lane, reserve)
             error = self._classify(exc)
@@ -155,22 +237,14 @@ class VLMClient:
             return result
 
         latency = time.monotonic() - start
-        in_tok, out_tok, cost = self._usage_cost(response, model)
+        read = self._read_google if provider == "google" else self._read_default
+        try:
+            served, stop_reason, category, value, error, (in_tok, out_tok, cost) = read(response, model, schema)
+        except Exception as exc:  # noqa: BLE001 - an unreadable reply degrades; its cost is unknown
+            log.warning("unreadable VLM reply: %s", type(exc).__name__)
+            served, stop_reason, category, value, error = model, None, None, None, "invalid_output"
+            in_tok, out_tok, cost = 0, 0, reserve
         self._settle(lane, reserve, cost)
-        served = getattr(response, "model", None) or model
-        stop_reason = getattr(response, "stop_reason", None)
-        category = None
-        value: T | None = None
-        error: str | None = None
-        if stop_reason == "refusal":
-            error = "refusal"
-            category = getattr(getattr(response, "stop_details", None), "category", None)
-        elif stop_reason == "max_tokens":
-            error = "truncated"
-        else:
-            value = self._parse(response, schema)
-            if value is None:
-                error = "invalid_output"
         if error:
             self.last_error = error
         result = VLMResult(value, error, served, stop_reason, in_tok, out_tok, cost, latency)
@@ -203,30 +277,130 @@ class VLMClient:
             return self.cfg.scan_model
         return self.cfg.model
 
-    def _get_client(self) -> object | None:
+    def _get_client(self, provider: Provider) -> object | None:
         if self._client is not None:
             return self._client
-        if not self.available:
-            return None
         with self._lock:
-            if self._client is None:
-                try:
-                    if anthropic is None:
-                        raise ImportError("VLM SDK not installed")
-                    client = anthropic.Anthropic(max_retries=self.cfg.max_retries)
-                except Exception as exc:  # noqa: BLE001
-                    self.available = False
-                    self.last_error = self._unavailable_reason = "unavailable"
-                    log.warning("VLM client unavailable: %s", type(exc).__name__)
+            if provider in self._unavailable:
+                return None
+            client = self._clients.get(provider)
+            if client is None:
+                build = self._build_google if provider == "google" else self._build_default
+                client, reason = build()
+                if client is None:
+                    self._unavailable[provider] = self.last_error = reason
+                    if provider == provider_for(self.cfg.model):
+                        self.available = False
                     return None
-                if not _has_credentials(client):
-                    # The SDK builds a client without credentials and only fails per request.
-                    self.available = False
-                    self.last_error = self._unavailable_reason = "unavailable:no_credentials"
-                    log.warning("VLM client unavailable: no API key or signed-in profile found")
-                    return None
-                self._client = client
-            return self._client
+                self._clients[provider] = client
+            return client
+
+    def _build_default(self) -> tuple[object | None, str]:
+        try:
+            if anthropic is None:
+                raise ImportError("VLM SDK not installed")
+            client = anthropic.Anthropic(max_retries=self.cfg.max_retries)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("VLM client unavailable: %s", type(exc).__name__)
+            return None, "unavailable"
+        if not _has_credentials(client):
+            # The SDK builds a client without credentials and only fails per request.
+            log.warning("VLM client unavailable: no API key or signed-in profile found")
+            return None, "unavailable:no_credentials"
+        return client, ""
+
+    def _build_google(self) -> tuple[object | None, str]:
+        if genai is None:
+            log.warning("Google VLM client unavailable: google-genai is not installed")
+            return None, "unavailable"
+        if not any(os.environ.get(name, "").strip() for name in GOOGLE_KEY_VARS):
+            log.warning("Google VLM client unavailable: set %s or %s", *GOOGLE_KEY_VARS)
+            return None, "unavailable:no_credentials"
+        try:
+            # The library reads the key from the environment itself.
+            return genai.Client(), ""
+        except Exception as exc:  # noqa: BLE001
+            log.warning("Google VLM client unavailable: %s", type(exc).__name__)
+            return None, "unavailable"
+
+    # ------------------------------------------------------- default provider
+
+    def _default_request(self, model: str, system: str, text: str, images: list[np.ndarray], schema: Any,
+                         effort: str, timeout_sec: float, max_tokens: int) -> dict[str, Any]:
+        content: list[dict[str, Any]] = [_encode_image(img) for img in images]
+        content.append({"type": "text", "text": text})
+        kwargs: dict[str, Any] = dict(
+            model=model,
+            max_tokens=max_tokens,
+            system=system,
+            messages=[{"role": "user", "content": content}],
+            output_config={"effort": effort,
+                           "format": {"type": "json_schema", "schema": anthropic.transform_schema(schema)}},
+            timeout=timeout_sec,
+        )
+        if model in FALLBACK_MODELS:
+            kwargs["betas"] = [FALLBACK_BETA]
+            kwargs["fallbacks"] = "default"
+        return kwargs
+
+    def _read_default(self, response: Any, model: str, schema: type[T]) -> tuple:
+        usage = self._usage_cost(response, model)
+        served = getattr(response, "model", None) or model
+        stop_reason = getattr(response, "stop_reason", None)
+        if stop_reason == "refusal":
+            category = getattr(getattr(response, "stop_details", None), "category", None)
+            return served, stop_reason, category, None, "refusal", usage
+        if stop_reason == "max_tokens":
+            return served, stop_reason, None, None, "truncated", usage
+        value = self._parse(response, schema)
+        return served, stop_reason, None, value, None if value is not None else "invalid_output", usage
+
+    # -------------------------------------------------------- Google provider
+
+    def _google_request(self, model: str, system: str, text: str, images: list[np.ndarray], schema: Any,
+                        effort: str, timeout_sec: float, max_tokens: int) -> dict[str, Any]:
+        t = genai_types
+        parts = [t.Part.from_bytes(data=_jpeg(img), mime_type="image/jpeg") for img in images]
+        parts.append(t.Part.from_text(text=text))
+        level = GOOGLE_THINKING.get(effort)
+        config = t.GenerateContentConfig(
+            system_instruction=system,
+            max_output_tokens=max_tokens,
+            response_mime_type="application/json",
+            response_json_schema=_google_schema(schema),
+            thinking_config=t.ThinkingConfig(thinking_level=level) if level else None,
+            # No tools are sent; left on, the library logs a line about it on every call.
+            automatic_function_calling=t.AutomaticFunctionCallingConfig(disable=True),
+            http_options=t.HttpOptions(timeout=int(timeout_sec * 1000),
+                                       retry_options=t.HttpRetryOptions(attempts=self.cfg.max_retries + 1)),
+        )
+        return dict(model=model, contents=[t.Content(role="user", parts=parts)], config=config)
+
+    @staticmethod
+    def _read_google(response: Any, model: str, schema: type[T]) -> tuple:
+        served = getattr(response, "model_version", None) or model
+        meta = getattr(response, "usage_metadata", None)
+        in_tok = int(getattr(meta, "prompt_token_count", 0) or 0)
+        out_tok = int(getattr(meta, "candidates_token_count", 0) or 0) + int(
+            getattr(meta, "thoughts_token_count", 0) or 0)
+        in_price, out_price = price_for(served)
+        usage = (in_tok, out_tok, (in_tok * in_price + out_tok * out_price) / 1e6)
+
+        block = _enum_name(getattr(getattr(response, "prompt_feedback", None), "block_reason", None))
+        if block:
+            return served, block, block.lower(), None, "refusal", usage
+        candidates = getattr(response, "candidates", None) or []
+        if not candidates:
+            return served, None, None, None, "invalid_output", usage
+        finish = _enum_name(getattr(candidates[0], "finish_reason", None))
+        if finish in GOOGLE_REFUSALS:
+            return served, finish, finish.lower(), None, "refusal", usage
+        if finish == "MAX_TOKENS":
+            return served, finish, None, None, "truncated", usage
+        parts = getattr(getattr(candidates[0], "content", None), "parts", None) or []
+        text = "".join(p.text for p in parts if getattr(p, "text", None) and not getattr(p, "thought", False))
+        value = _validate(text, schema) if text else None
+        return served, finish, None, value, None if value is not None else "invalid_output", usage
 
     def _fail(self, error: str, model: str) -> VLMResult:
         self.last_error = error
@@ -280,10 +454,7 @@ class VLMClient:
         texts = [b.text for b in getattr(response, "content", None) or [] if getattr(b, "type", None) == "text"]
         if not texts:
             return None
-        try:
-            return pydantic.TypeAdapter(schema).validate_json(texts[-1])
-        except pydantic.ValidationError:
-            return None
+        return _validate(texts[-1], schema)
 
     @staticmethod
     def _usage_cost(response: Any, requested: str) -> tuple[int, int, float]:
@@ -311,7 +482,15 @@ class VLMClient:
                 return "timeout"
             if isinstance(exc, (anthropic.APIStatusError, anthropic.APIConnectionError)):
                 return f"api_error:{type(exc).__name__}"
-        log.exception("unexpected VLM call failure")
+        if genai_errors is not None and isinstance(exc, genai_errors.APIError):
+            log.warning("VLM API error: %s %s", exc.code, exc.status)
+            return "api_error:RateLimitError" if exc.code == 429 else f"api_error:{type(exc).__name__}"
+        if isinstance(exc, HTTP_TIMEOUTS):
+            return "timeout"
+        if isinstance(exc, HTTP_ERRORS):
+            return f"api_error:{type(exc).__name__}"
+        # The type only: an error message or traceback can quote request headers, and so the key.
+        log.warning("unexpected VLM call failure: %s", type(exc).__name__)
         return f"error:{type(exc).__name__}"
 
     def _write_log(self, lane: str, requested: str, r: VLMResult, category: str | None) -> None:
@@ -339,4 +518,5 @@ class VLMClient:
             log.warning("could not write VLM call log: %s", exc)
 
 
-__all__ = ["FALLBACK_MODELS", "LANES", "Lane", "PRICES", "VLMClient", "VLMResult", "price_for"]
+__all__ = ["FALLBACK_MODELS", "LANES", "Lane", "PRICES", "Provider", "VLMClient", "VLMResult", "price_for",
+           "provider_for"]

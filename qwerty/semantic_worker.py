@@ -46,6 +46,7 @@ class _Spec:
     trigger: str | None = None
     id: int = field(default_factory=lambda: next(_ids))
     abandoned: bool = False
+    unanswered: bool = False  # a scan the VLM never answered
 
 
 def _error_result(error: str) -> VLMResult:
@@ -77,7 +78,8 @@ class SemanticWorker:
         self._ring: deque[TimedFrame] = deque()
         self._ring_tracks: dict[int, list[dict]] = {}
         self._last_ring_t: float | None = None
-        self._stats = {"scans": 0, "verifications": 0, "overflow_unverified": 0, "drain_unverified": 0}
+        self._stats = {"scans": 0, "failed_scans": 0, "verifications": 0, "overflow_unverified": 0,
+                       "drain_unverified": 0}
 
     # -- lifecycle ----------------------------------------------------------
     def start(self) -> None:
@@ -150,12 +152,19 @@ class SemanticWorker:
                 spec.abandoned = True
                 if spec.kind == "verify":
                     left.append(spec)
+                else:
+                    self._count_cut_off_scan()
             self._inflight.clear()
             while self._scan_q.get_nowait() is not None:
-                pass
+                self._count_cut_off_scan()
             self._stats["drain_unverified"] += len(left)
         for spec in left:
             self._put(self._fallback(spec, "drain_timeout"))
+
+    def _count_cut_off_scan(self) -> None:
+        """Called with the lock held, for a scan the end of the run left without an answer."""
+        self._stats["scans"] += 1
+        self._stats["failed_scans"] += 1
 
     def stats(self) -> dict:
         with self._lock:
@@ -180,6 +189,8 @@ class SemanticWorker:
             except RuntimeError:  # executor already shut down
                 with self._lock:
                     self._inflight.pop(spec.id, None)
+                    if spec.kind == "scan" and not spec.abandoned:
+                        self._count_cut_off_scan()
                 if spec.kind == "verify":
                     self._put(self._fallback(spec, "error:shutdown"))
                 return
@@ -188,12 +199,14 @@ class SemanticWorker:
         try:
             res = self._execute(spec)
         except Exception as e:  # any failure degrades; nothing is lost
+            spec.unanswered = spec.kind == "scan"
             res = self._fallback(spec, f"error:{type(e).__name__}")
         with self._lock:
             self._inflight.pop(spec.id, None)
             if spec.abandoned:
                 return
             self._stats["scans" if spec.kind == "scan" else "verifications"] += 1
+            self._stats["failed_scans"] += spec.unanswered
         self._put(res)
         self._wake.set()
 
@@ -211,6 +224,9 @@ class SemanticWorker:
         else:
             r = self.vlm.ask(SYSTEM_PROMPT, job.text, [job.image], schema_for(job), effort,
                              vcfg.verifier_timeout_sec, lane, wait)
+        if spec.kind == "scan":
+            # "local_only" means the user asked for no VLM, so nothing failed.
+            spec.unanswered = r.value is None and r.error != "local_only"
         return map_result(job, r, self.plan, vcfg.require_verification)
 
     def _fallback(self, spec: _Spec, error: str) -> VerifiedResult | None:
