@@ -201,10 +201,17 @@ def test_offline_motion_only_emits_nothing():
 
 def test_offline_scan_with_interaction_is_unverified():
     for trig in ("interaction", "speed"):
-        r = map_result(scan_job(trig), result(error="rate_limit"), plan(), True)
+        r = map_result(scan_job(trig), result(error="local_only"), plan(), True)
         assert r is not None and r.verdict.verification_status == "unverified_deterministic_fallback"
-        assert r.verdict.mode == "semantic_action" and not r.rejected and r.error == "rate_limit"
+        assert r.verdict.mode == "semantic_action" and not r.rejected and r.error == "local_only"
         assert r.candidate.track_ids == () and r.candidate.start_sec == 10.0 and r.candidate.end_sec == 12.4
+
+
+def test_online_scan_failures_are_skipped():
+    for err in ("rate_limit", "budget", "timeout", "refusal", "invalid_output", "error:APIError"):
+        for trig in ("interaction", "speed"):
+            assert map_result(scan_job(trig), result(error=err), plan(), True) is None
+    assert map_result(scan_job("interaction"), result(error="unavailable"), plan(), True) is not None
 
 
 def test_offline_candidate_is_unverified():

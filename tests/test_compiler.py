@@ -167,3 +167,14 @@ def test_system_prompt_covers_every_rule_type():
     for rule_type in get_args(RuleType):
         assert rule_type in COMPILER_SYSTEM
     assert "needs_semantic_scan" in COMPILER_SYSTEM and "public-safety" in COMPILER_SYSTEM
+
+
+@pytest.mark.parametrize("mode", ["dashcam", "cctv"])
+def test_collision_rule_without_a_known_vehicle_class_gets_vehicles(fake_vlm, mode):
+    from qwerty.rules import RuleEngine
+
+    fake_vlm.queue(_compiled(yolo_classes=["vehicle"], needs_semantic_scan=False, event_labels=["crash"],
+                             fast_rules=[FastRule(type="collision_ttc", subject="vehicle", label="crash")]))
+    p = compile_prompt("two vehicles crash", fake_vlm, VLMConfig())
+    assert p.source == "llm" and "car" in p.yolo_classes and "vehicle" in p.yolo_classes
+    RuleEngine(p, {}, 30.0, (640, 480), mode)  # raised "collision_ttc needs at least one vehicle class"

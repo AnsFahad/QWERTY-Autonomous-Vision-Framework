@@ -125,37 +125,45 @@ class VideoSource:
             self._latest = (frame, time.monotonic() - self._start, _wall_clock(), seq)
             self._cond.notify_all()
 
-    def _reconnect(self) -> bool:
+    def _reconnect(self, attempt: int) -> bool:
+        """One reopen attempt after `attempt` consecutive failures, with a linear back-off."""
         try:
             self._cap.release()
         except Exception:  # noqa: BLE001
             pass
-        for attempt in range(1, self.reconnect_attempts + 1):
+        if self._stop.is_set():
+            return False
+        if self.reconnect_backoff_sec:
+            self._stop.wait(self.reconnect_backoff_sec * attempt)
             if self._stop.is_set():
                 return False
-            if self.reconnect_backoff_sec:
-                self._stop.wait(self.reconnect_backoff_sec * attempt)
-            log.warning("reconnecting to %s (attempt %d/%d)", mask_url(str(self.source)), attempt,
-                        self.reconnect_attempts)
-            try:
-                cap = self._factory(self.source)
-            except Exception:  # noqa: BLE001
-                continue
-            if cap is not None and cap.isOpened():
-                self._cap = cap
-                return True
+        log.warning("reconnecting to %s (attempt %d/%d)", mask_url(str(self.source)), attempt,
+                    self.reconnect_attempts)
+        try:
+            cap = self._factory(self.source)
+        except Exception:  # noqa: BLE001
+            return False
+        if cap is not None and cap.isOpened():
+            self._cap = cap
+            return True
         return False
 
     def _grab_loop(self) -> None:
         seq = 0
+        failures = 0  # consecutive failures; only a frame that is actually read resets it
         self._publish(self._first[0], seq)
         try:
             while not self._stop.is_set():
                 ok, frame = self._cap.read()
                 if not ok or frame is None:
-                    if self._reconnect():
-                        continue
-                    break
+                    while failures < self.reconnect_attempts and not self._stop.is_set():
+                        failures += 1
+                        if self._reconnect(failures):
+                            break
+                    else:
+                        break
+                    continue
+                failures = 0
                 seq += 1
                 self._publish(frame, seq)
         finally:
@@ -164,6 +172,7 @@ class VideoSource:
                 self._cond.notify_all()
 
     def _iter_live(self) -> Iterator[TimedFrame]:
+        self._start = time.monotonic()  # stream time starts now, not when the source was opened before setup
         self._thread = threading.Thread(target=self._grab_loop, name="video-grabber", daemon=True)
         self._thread.start()
         last_seq = -1

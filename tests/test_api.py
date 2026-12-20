@@ -18,7 +18,8 @@ from qwerty.config import SearchConfig
 from qwerty.orchestrator import SearchResult
 from qwerty.schemas import Incident, IncidentVerdict
 
-VIDEO = {"video": ("clip.mp4", b"\x00" * 64, "video/mp4")}
+MP4_HEAD = b"\x00\x00\x00\x18ftypmp42"
+VIDEO = {"video": ("clip.mp4", MP4_HEAD + b"\x00" * 64, "video/mp4")}
 
 
 def incident() -> Incident:
@@ -104,7 +105,7 @@ def test_job_lifecycle(tmp_path):
     req, cfg = runner.requests[0], runner.configs[0]
     assert req.prompt == "car collision" and req.ref_hint == "van" and Path(req.ref_image).suffix == ".png"
     assert cfg.fast.imgsz == 480 and cfg.fast.camera_mode == "cctv" and Path(cfg.out_dir) == tmp_path / "runs"
-    assert runner.video_bytes[0] == b"\x00" * 64
+    assert runner.video_bytes[0] == VIDEO["video"][1]
 
 
 def test_uploads_are_deleted_unless_kept(tmp_path):
@@ -119,7 +120,7 @@ def test_uploads_are_deleted_unless_kept(tmp_path):
 def test_client_file_names_never_reach_the_disk_path(tmp_path):
     runner = Runner()
     with make_client(tmp_path, runner) as client:
-        done_job(client, files={"video": ("../../evil.exe", b"x", "video/mp4")})
+        done_job(client, files={"video": ("../../evil.exe", MP4_HEAD, "video/mp4")})
     video = Path(runner.requests[0].video)
     assert video.name == "video.mp4" and video.parent.parent == tmp_path / "runs" / "uploads"
 
@@ -164,6 +165,27 @@ def test_prompt_that_needs_a_zone(tmp_path):
         while not runner.requests and time.monotonic() < wait_for:
             time.sleep(0.02)
     assert runner.requests[0].zones == {"door": [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0)]}
+
+
+PLAYLIST = b"#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\n/srv/cctv/archive.mp4\n#EXT-X-ENDLIST\n"
+
+
+@pytest.mark.parametrize("content", [PLAYLIST, b"\xef\xbb\xbf" + PLAYLIST, b"ffconcat version 1.0\nfile /a.mp4\n",
+                                     b"just some text"])
+def test_upload_that_is_not_a_video_container_is_refused(tmp_path, content):
+    """A playlist named .mp4 would make the decoder open other files on the server."""
+    with make_client(tmp_path) as client:
+        r = submit(client, files={"video": ("clip.mp4", content, "video/mp4")})
+        assert r.status_code == 422 and "video file" in r.json()["detail"]
+    assert not list((tmp_path / "runs" / "uploads").glob("*/*"))
+
+
+@pytest.mark.parametrize("head", [b"\x00\x00\x00\x18ftypmp42", b"\x00\x00\x00\x08wide", b"RIFF\x00\x00\x00\x00AVI LIST",
+                                  b"\x1a\x45\xdf\xa3\x01"])
+def test_common_video_containers_are_accepted(tmp_path, head):
+    with make_client(tmp_path) as client:
+        r = submit(client, files={"video": ("clip.mp4", head + b"\x00" * 64, "video/mp4")})
+        assert r.status_code == 202, r.text
 
 
 def test_upload_too_large_413(tmp_path):

@@ -298,7 +298,7 @@ curl http://127.0.0.1:8000/jobs/<job_id>/incidents    # once done
 curl -O http://127.0.0.1:8000/jobs/<job_id>/files/summary.json
 ```
 
-`POST /jobs` takes a `video` file or a `video_url`, plus `prompt` and/or `ref_image`, and optionally `ref_hint`, `zones` (JSON `{"name": [[x,y],[x,y],[x,y]]}`, coordinates 0-1), `preset` and `camera` (`dashcam` or `cctv`). Jobs run one at a time.
+`POST /jobs` takes a `video` file or a `video_url`, plus `prompt` and/or `ref_image`, and optionally `ref_hint`, `zones` (JSON `{"name": [[x,y],[x,y],[x,y]]}`, coordinates 0-1), `preset` and `camera` (`dashcam` or `cctv`). Jobs run one at a time. Uploaded videos must be MP4, MOV, AVI, MKV or WebM files; anything else (playlists, text) is refused.
 
 Set `QWERTY_API_TOKEN` to require `Authorization: Bearer <token>`. Video URLs are refused unless the app is created with `create_app(allow_url=True)`; enable that only for trusted callers.
 

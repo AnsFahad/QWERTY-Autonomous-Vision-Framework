@@ -57,6 +57,8 @@ PRESETS = ("fast", "balanced", "max")
 CAMERAS = ("dashcam", "cctv")
 VIDEO_SUFFIXES = (".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v")
 IMAGE_SUFFIXES = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+ISO_BOX_TYPES = (b"ftyp", b"moov", b"mdat", b"free", b"wide", b"skip")  # first box of an MP4/MOV file
+MATROSKA_MAGIC = b"\x1a\x45\xdf\xa3"
 ZONE_FORMAT = 'zones is JSON {"name": [[x, y], [x, y], [x, y]]} with coordinates between 0 and 1'
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -312,6 +314,15 @@ def _save_upload(upload: UploadFile, folder: Path, stem: str, suffixes: tuple[st
     return path
 
 
+def _is_video_container(path: Path) -> bool:
+    """True for MP4/MOV, AVI and Matroska/WebM files. The decoder picks the format from the content, so a text
+    playlist renamed to .mp4 would otherwise be opened as one and read files from the server's disk."""
+    with path.open("rb") as f:
+        head = f.read(12)
+    return (head[4:8] in ISO_BOX_TYPES or (head[:4] == b"RIFF" and head[8:12] == b"AVI ")
+            or head[:4] == MATROSKA_MAGIC)
+
+
 # ---------------------------------------------------------------- app
 
 
@@ -395,7 +406,13 @@ def create_app(runner: Callable = run_search, cfg_factory: Callable[[], SearchCo
         folder = jobs.uploads / job_id
         folder.mkdir(parents=True)
         try:
-            source = video_url or str(_save_upload(video, folder, "video", VIDEO_SUFFIXES, max_bytes))
+            if video_url:
+                source = video_url
+            else:
+                saved = _save_upload(video, folder, "video", VIDEO_SUFFIXES, max_bytes)
+                if not _is_video_container(saved):
+                    raise _invalid("the video upload is not a supported video file (MP4, MOV, AVI, MKV or WebM)")
+                source = str(saved)
             ref_path = None
             if ref_image is not None:
                 ref_path = str(_save_upload(ref_image, folder, "ref", IMAGE_SUFFIXES, max_bytes))

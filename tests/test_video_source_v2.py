@@ -170,6 +170,39 @@ def test_live_source_reconnects():
     assert len(opened) == 2 + src.reconnect_attempts
 
 
+def test_live_source_gives_up_when_reopened_streams_deliver_nothing():
+    opened = []
+
+    def hung_encoder(s):
+        opened.append(s)
+        return FakeCap(n=3 if len(opened) == 1 else 0)  # handshake works, no frames after the first open
+
+    src = VideoSource("rtsp://cam", capture_factory=hung_encoder, reconnect_backoff_sec=0)
+    done = threading.Event()
+    frames = []
+
+    def consume():
+        frames.extend(src)
+        done.set()
+
+    threading.Thread(target=consume, daemon=True).start()
+    try:
+        assert done.wait(5.0), "the run never ended"
+        assert frames and len(opened) == 1 + src.reconnect_attempts
+    finally:
+        src.close()
+
+
+def test_live_timestamps_start_when_iteration_starts():
+    src = VideoSource("rtsp://cam", capture_factory=lambda s: FakeCap(n=50, read_delay=0.01))
+    try:
+        time.sleep(0.5)  # models loading between open and the first frame
+        first = next(iter(src))
+        assert first.t_sec < 0.2
+    finally:
+        src.close()
+
+
 def test_live_grabber_drops_backlog():
     produced = []
     lock = threading.Lock()

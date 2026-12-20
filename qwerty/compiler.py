@@ -11,6 +11,7 @@ import re
 from typing import Sequence
 
 from qwerty.config import VLMConfig
+from qwerty.rules import VEHICLE_NAMES
 from qwerty.schemas import CompiledPlan, DetectionPlan, FastRule
 
 log = logging.getLogger(__name__)
@@ -246,6 +247,14 @@ def _post_validate(plan: DetectionPlan, zones: Sequence[str]) -> DetectionPlan:
 
         for r in bound:
             rules.append(r if r.label else r.model_copy(update={"label": default_label}))
+
+    # The collision rule only works on the detector's vehicle classes; a plan naming "vehicle" gets them.
+    if any(r.type == "collision_ttc" for r in rules) and not set(classes) & set(VEHICLE_NAMES):
+        room = max(0, MAX_CLASSES - len(classes))
+        classes.extend(VEHICLES[:room])
+        if room == 0:
+            rules = [r for r in rules if r.type != "collision_ttc"]
+            warnings.append("dropped collision_ttc rule: class limit reached")
 
     data = plan.model_dump()
     data.update(yolo_classes=classes, fast_rules=[r.model_dump() for r in rules],
