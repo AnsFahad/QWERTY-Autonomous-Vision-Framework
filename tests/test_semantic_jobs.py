@@ -1,5 +1,6 @@
 """Scan gating, VLM job construction and verdict mapping (no threads)."""
 
+import time
 import numpy as np
 import pytest
 
@@ -311,3 +312,17 @@ def test_rejected_only_when_verified_negative():
     assert not map_result(job, result(error="unavailable"), plan(), False).rejected
     kept = map_result(job, result(verdict(is_anomaly=False)), plan(), False)
     assert not kept.rejected and not kept.verdict.is_anomaly  # --no-verify keeps the model's opinion visible
+
+
+def test_gate_stays_cheap_in_a_still_crowd():
+    # 100 still people standing close together in a 1080p view: the gate runs on the per-frame loop.
+    crowd = [person(n, [40 + 60 * (n % 10), 60 + 100 * (n // 10), 80 + 60 * (n % 10), 160 + 100 * (n // 10)])
+             for n in range(100)]  # neighbours 0.6 box heights apart: every one is in close pairs
+    frame = np.full((1080, 1920, 3), 90, np.uint8)
+    g = ScanGate(SemanticConfig())
+    worst = 0.0
+    for i in range(int(4.5 * FPS)):
+        t0 = time.perf_counter()
+        g.due(TimedFrame(frame, i / FPS, i), crowd)
+        worst = max(worst, time.perf_counter() - t0)
+    assert worst < 0.025

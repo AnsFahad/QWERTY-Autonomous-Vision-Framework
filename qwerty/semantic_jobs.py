@@ -53,6 +53,7 @@ LOOK_ALIKES = (
 
 THUMB_LONG_SIDE = 160
 MOTION_LAG_SEC = 0.5
+THUMB_STEP_SEC = 0.1  # thumbnails kept for the motion check, at most this often
 INTERACTION_RATIO = 1.0
 SPEED_TRIGGER = 2.5  # box heights per second
 UNVERIFIED_SCAN_TRIGGERS = ("interaction", "speed")
@@ -76,16 +77,17 @@ class ScanGate:
         t = float(tf.t_sec)
         if self._next_check is None:
             self._next_check = t
-        if tf.frame is not None:
-            # Every frame since the last check counts: a pause at the check instant must not hide the window.
+        at_check = t >= self._next_check - _EPS
+        if tf.frame is not None and (at_check or not self._thumbs or t - self._thumbs[-1][0] >= THUMB_STEP_SEC - _EPS):
+            # The whole window since the last check counts: a pause at the check instant must not hide it.
             src_w = tf.orig_size[0] if tf.orig_size else tf.frame.shape[1]
             thumb = _thumb(tf.frame)
             self._thumbs.append((t, thumb, thumb.shape[1] / float(src_w)))
         live = [tr for tr in tracks if tr.get("time_since_update", 0) == 0]
         for n, tr in enumerate(live):
-            self._boxes[tr.get("id", -1 - n)] = tr["bbox"]
+            self._boxes[tr.get("id", -1 - n)] = list(tr["bbox"])
         self._pairs.update(_close_pairs(live))
-        if t < self._next_check - _EPS:
+        if not at_check:
             return None
         start = self._last_check if self._last_check is not None else t - MOTION_LAG_SEC
         self._last_check = t
@@ -101,45 +103,52 @@ class ScanGate:
     def _trigger(self, t: float, start: float, tracks: list[dict]) -> str | None:
         live = [tr for tr in tracks if tr.get("time_since_update", 0) == 0]
         diffs = self._diffs(t, start)
-        boxes = list(self._boxes.values())
-        if any(_region_motion(d, box) > self.cfg.motion_threshold for d in diffs for box in self._pairs.values()):
+        thr = self.cfg.motion_threshold
+        if diffs is not None and any(_region_motion(diffs, box) > thr for box in self._pairs.values()):
             return "interaction"
         if any((s := normalized_speed(tr)) is not None and s > SPEED_TRIGGER for tr in live):
             return "speed"
-        if any(float(np.mean(d[0])) > self.cfg.motion_threshold
-               or any(_region_motion(d, box) > self.cfg.motion_threshold for box in boxes) for d in diffs):
+        if diffs is not None and (float(diffs[0].mean(axis=(1, 2)).max()) > thr
+                                  or any(_region_motion(diffs, box) > thr for box in self._boxes.values())):
             return "motion"
         if self._last_scan is None or t - self._last_scan >= self.cfg.heartbeat_sec - _EPS:
             return "heartbeat"
         return None
 
-    def _diffs(self, t: float, start: float) -> list[tuple[np.ndarray, float]]:
-        """Abs diffs, with their scale, of each thumbnail in (start, t] vs the one MOTION_LAG_SEC earlier.
+    def _diffs(self, t: float, start: float) -> tuple[np.ndarray, float] | None:
+        """Abs diffs (stacked, N x h x w) of each thumbnail in (start, t] vs the one MOTION_LAG_SEC earlier,
+        with the thumbnail scale; None when there is no pair.
 
         Both thumbnails of a pair lie at or after `start`, so a change already seen by the last check
         is not counted again."""
         thumbs = [x for x in self._thumbs if start - _EPS <= x[0] <= t + _EPS]
         out = []
+        scale = None
         j = 0
-        for ts, now, scale in thumbs:
+        for ts, now, sc in thumbs:
             while j + 1 < len(thumbs) and thumbs[j + 1][0] <= ts - MOTION_LAG_SEC + _EPS:
                 j += 1
             pt, prev, _ = thumbs[j]
             if pt > ts - MOTION_LAG_SEC + _EPS or pt < ts - MOTION_LAG_SEC - 0.25 or prev.shape != now.shape:
                 continue
-            out.append((cv2.absdiff(now, prev), scale))
-        return out
+            if out and now.shape != out[0].shape:
+                continue
+            out.append(cv2.absdiff(now, prev))
+            scale = sc
+        return (np.stack(out), scale) if out else None
 
 
-def _region_motion(diff: tuple[np.ndarray, float], box) -> float:
-    """Mean abs diff inside `box` (source pixels); 0 when the box covers less than 2 x 2 thumbnail pixels."""
-    img, s = diff
-    h, w = img.shape[:2]
+def _region_motion(diffs: tuple[np.ndarray, float], box) -> float:
+    """Largest mean abs diff inside `box` (source pixels) over the stacked diffs; 0 when the box covers
+    less than 2 x 2 thumbnail pixels."""
+    stack, s = diffs
+    h, w = stack.shape[-2:]
     x1, y1 = max(0, int(box[0] * s)), max(0, int(box[1] * s))
     x2, y2 = min(w, int(np.ceil(box[2] * s))), min(h, int(np.ceil(box[3] * s)))
     if x2 - x1 < 2 or y2 - y1 < 2:
         return 0.0
-    return float(np.mean(img[y1:y2, x1:x2]))
+    region = stack[..., y1:y2, x1:x2]
+    return float(region.reshape(region.shape[0], -1).mean(axis=1).max()) if stack.ndim == 3 else float(region.mean())
 
 
 def _thumb(frame: np.ndarray) -> np.ndarray:
@@ -153,14 +162,18 @@ def _close_pairs(live: list[dict]) -> dict:
     """Union boxes of `person` pairs whose centre distance is under INTERACTION_RATIO mean box heights,
     keyed by the pair's track ids."""
     people = [(tr.get("id", -1 - n), tr["bbox"]) for n, tr in enumerate(live) if tr.get("class_name") == "person"]
+    if len(people) < 2:
+        return {}
+    ids = [i for i, _ in people]
+    b = np.asarray([box for _, box in people], dtype=np.float64)
+    cx, cy, hgt = (b[:, 0] + b[:, 2]) / 2, (b[:, 1] + b[:, 3]) / 2, b[:, 3] - b[:, 1]
+    dist = np.hypot(cx[:, None] - cx[None, :], cy[:, None] - cy[None, :])
+    mean_h = (hgt[:, None] + hgt[None, :]) / 2
+    close = np.triu((mean_h > 0) & (dist < INTERACTION_RATIO * mean_h), k=1)
     out = {}
-    for i, (ia, a) in enumerate(people):
-        for ib, b in people[i + 1:]:
-            ca = ((a[0] + a[2]) / 2, (a[1] + a[3]) / 2)
-            cb = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
-            mean_h = ((a[3] - a[1]) + (b[3] - b[1])) / 2
-            if mean_h > 0 and np.hypot(ca[0] - cb[0], ca[1] - cb[1]) / mean_h < INTERACTION_RATIO:
-                out[tuple(sorted((ia, ib)))] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+    for i, j in zip(*np.nonzero(close)):
+        a, c = b[i], b[j]
+        out[tuple(sorted((ids[i], ids[j])))] = [min(a[0], c[0]), min(a[1], c[1]), max(a[2], c[2]), max(a[3], c[3])]
     return out
 
 
