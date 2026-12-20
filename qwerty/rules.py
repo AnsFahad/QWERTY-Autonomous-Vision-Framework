@@ -19,7 +19,10 @@ from qwerty.collision.collision_detector import CarCollisionDetector
 from qwerty.schemas import DetectionPlan, FastRule
 from qwerty.tracking.tracker import compute_box_iou
 
-VEHICLE_NAMES = ("car", "truck", "bus", "motorcycle", "bicycle")
+CORE_VEHICLE_NAMES = ("car", "truck", "bus", "motorcycle", "bicycle")  # what the detector finds most reliably
+# Detector classes that count as vehicles; compiled plans often name synonyms such as "suv" or "vehicle".
+VEHICLE_NAMES = CORE_VEHICLE_NAMES + ("vehicle", "suv", "van", "pickup truck", "pickup", "sedan", "taxi", "jeep",
+                                      "minivan", "lorry", "motorbike", "scooter")
 EPS = 1e-6
 
 DEFAULT_THRESHOLD = {"missing_attribute": 0.2, "proximity_interaction": 0.6, "rapid_velocity_spike": 2.5}

@@ -216,6 +216,13 @@ def test_collision_cctv_uses_2d_rule():
     assert {h.track_ids for hs in hits for h in hs} == {(1, 2)}
 
 
+def test_collision_counts_vehicle_synonyms():
+    # A compiled plan named its classes "suv" and "vehicle"; the detector labels boxes with those names.
+    script = [[{**o, "class_name": n} for o, n in zip(f, ("suv", "vehicle"))] for f in _cctv_crash_script()]
+    eng = engine(["car", "suv", "vehicle"], [FastRule(type="collision_ttc", subject="car")], mode="cctv")
+    assert first_hit(run(eng, script)) is not None
+
+
 def test_cctv_passing_cars_do_not_fire():
     # Overlapping boxes that keep moving (e.g. one car passing behind another) are not a crash.
     frames = []
