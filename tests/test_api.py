@@ -68,7 +68,8 @@ class Runner:
 
 def make_client(tmp_path, runner=None, **kw):
     kw.setdefault("token", None)
-    return TestClient(create_app(runner=runner or Runner(), runs_dir=tmp_path / "runs", **kw))
+    return TestClient(create_app(runner=runner or Runner(), runs_dir=tmp_path / "runs", **kw),
+                      base_url="http://127.0.0.1:8000")
 
 
 def submit(client, files=VIDEO, **data):
@@ -299,7 +300,7 @@ def test_token_required_when_set(tmp_path):
 
 def test_token_defaults_to_the_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("QWERTY_API_TOKEN", "from-env")
-    with TestClient(create_app(runner=Runner(), runs_dir=tmp_path / "runs")) as client:
+    with TestClient(create_app(runner=Runner(), runs_dir=tmp_path / "runs"), base_url="http://127.0.0.1") as client:
         assert client.get("/jobs/" + "0" * 32).status_code == 401
 
 
@@ -309,8 +310,52 @@ def test_other_web_pages_cannot_submit_jobs(tmp_path):
             r = client.post("/jobs", files=VIDEO, data={"prompt": "car collision"}, headers={"Origin": origin})
             assert r.status_code == 403
         r = client.post("/jobs", files=VIDEO, data={"prompt": "car collision"},
-                        headers={"Origin": "http://testserver"})
+                        headers={"Origin": "http://127.0.0.1:8000"})
         assert r.status_code == 202
+
+
+def _client_at(tmp_path, base_url, **kw):
+    kw.setdefault("token", None)
+    return TestClient(create_app(runner=Runner(), runs_dir=tmp_path / "runs", **kw), base_url=base_url)
+
+
+def test_rebound_host_is_refused_without_a_token(tmp_path):
+    """DNS rebinding: a page at evil.example resolves its own name to 127.0.0.1, so Origin and Host agree."""
+    with _client_at(tmp_path, "http://evil.example:8000") as client:
+        r = client.post("/jobs", files=VIDEO, data={"prompt": "car collision"},
+                        headers={"Origin": "http://evil.example:8000"})
+        assert r.status_code == 403
+        assert client.get("/jobs/" + "0" * 32).status_code == 403
+        assert client.get("/").status_code == 200  # the page itself holds no data
+    assert not list((tmp_path / "runs" / "uploads").glob("*/*"))
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:8000", "localhost:8000", "[::1]:8000", "LOCALHOST", "127.0.0.1"])
+def test_loopback_hosts_are_accepted_without_a_token(tmp_path, host):
+    with make_client(tmp_path) as client:
+        r = client.post("/jobs", files=VIDEO, data={"prompt": "car collision"}, headers={"Host": host})
+        assert r.status_code == 202, r.text
+
+
+def test_extra_hosts_and_any_host_with_a_token(tmp_path):
+    with _client_at(tmp_path, "http://qwerty.lan:8000", allowed_hosts=["qwerty.lan"]) as client:
+        assert submit(client).status_code == 202
+    with _client_at(tmp_path, "http://proxy.example", token="s3cret") as client:
+        r = client.post("/jobs", files=VIDEO, data={"prompt": "car collision"},
+                        headers={"Authorization": "Bearer s3cret"})
+        assert r.status_code == 202
+
+
+def test_queue_is_capped(tmp_path):
+    runner = Runner()
+    runner.gate.clear()  # the first job runs and blocks; the rest wait in the queue
+    with make_client(tmp_path, runner=runner) as client:
+        codes = [submit(client).status_code for _ in range(1 + server.MAX_QUEUED_JOBS)]
+        assert codes == [202] * (1 + server.MAX_QUEUED_JOBS)
+        r = submit(client)
+        assert r.status_code == 429 and "queue" in r.json()["detail"]
+        assert len(list((tmp_path / "runs" / "uploads").glob("*"))) == 1 + server.MAX_QUEUED_JOBS
+        runner.gate.set()
 
 
 def test_restart_marks_running_failed(tmp_path):

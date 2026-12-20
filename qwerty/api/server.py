@@ -31,7 +31,7 @@ import uuid
 from collections import OrderedDict
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Annotated, Any, Callable
+from typing import Annotated, Any, Callable, Sequence
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -72,6 +72,8 @@ SECURITY_HEADERS = {
 mimetypes.add_type("text/javascript", ".js")
 
 _JOB_ID = re.compile(r"[0-9a-f]{32}")
+LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
+MAX_QUEUED_JOBS = 4  # jobs waiting behind the running one
 _ENV_TOKEN: Any = object()
 
 
@@ -81,8 +83,9 @@ _ENV_TOKEN: Any = object()
 class _Guard:
     """Checks that must happen before the upload is read: token, origin and total size."""
 
-    def __init__(self, app: Any, token: str | None, max_body: int) -> None:
+    def __init__(self, app: Any, token: str | None, max_body: int, hosts: tuple[str, ...] = LOOPBACK_HOSTS) -> None:
         self.app, self.token, self.max_body = app, token, max_body
+        self.hosts = {h.lower() for h in hosts}
 
     async def __call__(self, scope: dict, receive: Callable, send: Callable) -> None:
         if scope["type"] != "http":
@@ -109,6 +112,11 @@ class _Guard:
         await self.app(scope, limited, send)
 
     def _refusal(self, method: str, headers: Headers) -> JSONResponse | None:
+        if self.token is None and _host_name(headers.get("host", "")) not in self.hosts:
+            # Without a token, only requests addressed to this machine's own names are served: a web page that
+            # points its own domain name at 127.0.0.1 (DNS rebinding) would otherwise pass the origin check.
+            return JSONResponse({"detail": "this host name is not allowed; set QWERTY_API_TOKEN to serve other "
+                                           "names"}, 403)
         if self.token is not None:
             scheme, _, value = headers.get("authorization", "").partition(" ")
             if scheme.lower() != "bearer" or not hmac.compare_digest(value.encode(), self.token.encode()):
@@ -123,6 +131,13 @@ class _Guard:
         if length.isdigit() and int(length) > self.max_body:
             return JSONResponse({"detail": "request body is too large"}, 413)
         return None
+
+
+def _host_name(host: str) -> str:
+    try:
+        return (urlsplit("//" + host).hostname or "").lower()
+    except ValueError:
+        return ""
 
 
 class _SecurityHeaders:
@@ -172,6 +187,10 @@ class _Jobs:
         self._queue.put(None)
         if self._thread is not None:
             self._thread.join(timeout=5)
+
+    def queued(self) -> int:
+        with self._lock:
+            return sum(1 for r in self._jobs.values() if r["status"] == "queued")
 
     def add(self, job_id: str, request: SearchRequest, cfg: SearchConfig) -> None:
         record = {"job_id": job_id, "status": "queued", "progress": {"frames": 0}, "error": None,
@@ -328,7 +347,8 @@ def _is_video_container(path: Path) -> bool:
 
 def create_app(runner: Callable = run_search, cfg_factory: Callable[[], SearchConfig] = SearchConfig,
                runs_dir: Path = Path("runs"), token: str | None = _ENV_TOKEN, max_upload_mb: int = 2048,
-               allow_url: bool = False, keep_uploads: bool = False) -> FastAPI:
+               allow_url: bool = False, keep_uploads: bool = False,
+               allowed_hosts: Sequence[str] = ()) -> FastAPI:
     if token is _ENV_TOKEN:
         token = os.environ.get("QWERTY_API_TOKEN")
     token = token or None
@@ -347,7 +367,8 @@ def create_app(runner: Callable = run_search, cfg_factory: Callable[[], SearchCo
     # The interactive docs load scripts from a CDN, which the content policy forbids.
     api = FastAPI(title="QWERTY video search", lifespan=lifespan, docs_url=None, redoc_url=None)
     api.state.jobs = jobs
-    api.add_middleware(_Guard, token=token, max_body=max_bytes + BODY_OVERHEAD_BYTES)
+    api.add_middleware(_Guard, token=token, max_body=max_bytes + BODY_OVERHEAD_BYTES,
+                       hosts=LOOPBACK_HOSTS + tuple(allowed_hosts))
     api.add_middleware(_SecurityHeaders)  # added last, so it wraps the guard's refusals too
     api.mount("/static", StaticFiles(directory=STATIC_DIR, check_dir=False), name="static")
 
@@ -376,6 +397,8 @@ def create_app(runner: Callable = run_search, cfg_factory: Callable[[], SearchCo
                    zones: Annotated[str | None, Form()] = None,
                    preset: Annotated[str, Form()] = "balanced",
                    camera: Annotated[str | None, Form()] = None) -> dict:
+        if jobs.queued() >= MAX_QUEUED_JOBS:
+            raise HTTPException(429, f"the job queue is full ({MAX_QUEUED_JOBS} waiting); try again later")
         prompt = (prompt or "").strip() or None
         if (video is None) == (not video_url):
             raise _invalid("send exactly one of video (a file) or video_url")

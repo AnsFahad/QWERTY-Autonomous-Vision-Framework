@@ -300,7 +300,7 @@ curl -O http://127.0.0.1:8000/jobs/<job_id>/files/summary.json
 
 `POST /jobs` takes a `video` file or a `video_url`, plus `prompt` and/or `ref_image`, and optionally `ref_hint`, `zones` (JSON `{"name": [[x,y],[x,y],[x,y]]}`, coordinates 0-1), `preset` and `camera` (`dashcam` or `cctv`). Jobs run one at a time. Uploaded videos must be MP4, MOV, AVI, MKV or WebM files; anything else (playlists, text) is refused.
 
-Set `QWERTY_API_TOKEN` to require `Authorization: Bearer <token>`. Video URLs are refused unless the app is created with `create_app(allow_url=True)`; enable that only for trusted callers.
+Set `QWERTY_API_TOKEN` to require `Authorization: Bearer <token>`. Without a token the API only answers requests addressed to `127.0.0.1`, `localhost` or `[::1]`, so a web page cannot reach it by pointing its own domain at your machine; add other names with `create_app(allowed_hosts=[...])`, or set a token to serve any name (for example behind a reverse proxy). At most 4 jobs wait in the queue; further submissions get `429` until one starts. Video URLs are refused unless the app is created with `create_app(allow_url=True)`; enable that only for trusted callers.
 
 ---
 
