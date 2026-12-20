@@ -184,12 +184,17 @@ class IncidentLog:
         return self.semantic_merge_gap_sec if mode == "semantic_action" else self.merge_gap_sec
 
     def _find(self, c, end: float) -> _Episode | None:
+        # Results can arrive out of order, so the gap is checked on both sides of the episode.
+        def near(ep: _Episode) -> bool:
+            gap = self._gap(c.mode)
+            return c.start_sec - ep.end <= gap and ep.start - end <= gap
+
         ep = self._by_key.get(c.episode_key)
-        if ep is not None and not ep.written and (_active(ep) or c.start_sec - ep.end <= self._gap(c.mode)):
+        if ep is not None and not ep.written and (_active(ep) or near(ep)):
             return ep
         for ep in reversed(self._live):
             if (not ep.written and ep.mode == c.mode and ep.anomaly_type == c.anomaly_type
-                    and ep.track_ids == tuple(c.track_ids) and c.start_sec - ep.end <= self._gap(c.mode)):
+                    and ep.track_ids == tuple(c.track_ids) and near(ep)):
                 return ep
         return None
 
@@ -274,7 +279,12 @@ class IncidentLog:
         groups: list[list[_Episode]] = []
         for ep in sorted(self._episodes, key=lambda e: e.start):
             for g in groups:
-                if ep.mode in {e.mode for e in g}:
+                same = [e for e in g if e.mode == ep.mode]
+                if same:
+                    # Pieces of one event split by out-of-order results; never two different events.
+                    if any(self._same_mode_match(ep, e) for e in same):
+                        g.append(ep)
+                        break
                     continue
                 if any(self._cross_match(ep, e) for e in g):
                     g.append(ep)
@@ -282,6 +292,11 @@ class IncidentLog:
             else:
                 groups.append([ep])
         return groups
+
+    def _same_mode_match(self, a: _Episode, b: _Episode) -> bool:
+        gap = self._gap(a.mode)
+        return (a.anomaly_type.lower() == b.anomaly_type.lower() and a.track_ids == b.track_ids
+                and a.start - b.end <= gap and b.start - a.end <= gap)
 
     def _cross_match(self, a: _Episode, b: _Episode) -> bool:
         if a.anomaly_type.lower() != b.anomaly_type.lower():
