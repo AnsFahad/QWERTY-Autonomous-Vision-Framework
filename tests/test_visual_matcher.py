@@ -153,6 +153,7 @@ def test_close_runner_up_goes_to_the_vlm():
     m, _, got, _ = make(vlm_available=True)
     run(m, [pair] * 60)
     assert [c.track_ids for c in got] == [(1,)] and got[0].needs_vlm  # only the leader, and only once
+    assert got[0].close_call
     off, _, got_off, _ = make(vlm_available=False)
     run(off, [pair] * 60)
     assert got_off == []  # without the VLM the margin still decides
@@ -189,6 +190,16 @@ def test_exit_event_sets_end():
     run(m2, [[(1, 0.95, box(0))] + bystanders(3)] * 30)
     run(m2, [[(1, 0.2, box(0))] + bystanders(3)] * 30, start=30)
     assert [e.kind for e in eps2].count("exit") == 1
+
+
+def test_drifted_match_alone_in_view_is_not_held():
+    # The hold compares the match with others in view; with no one left to compare, a track drifted
+    # below the exit level (for example after an ID switch onto someone else) ends like any other.
+    m, _, got, eps = make(vlm_available=True)
+    run(m, [[(1, 0.80, box(0)), (2, 0.55, box(1))]] * 30)
+    assert [c.track_ids for c in got] == [(1,)]
+    run(m, [[(1, 0.60, box(0))]] * 400, start=30)
+    assert [e.kind for e in eps].count("exit") == 1
 
 
 def test_matched_target_drifting_but_still_best_is_kept():

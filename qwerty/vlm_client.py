@@ -64,7 +64,9 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-opus-5": (5.0, 25.0),
     "gemini-3.8-flash": (1.50, 7.50),
+    "gemini-3.7-flash": (1.50, 7.50),  # retired; served by 3.8 Flash
     "gemini-3.6-flash": (1.50, 7.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-4-hydrogen": (1.50, 7.50),
     "gemini-4-neon": (3.0, 15.0),
     "gemini-4-carbon": (4.0, 20.0),
@@ -77,6 +79,7 @@ FALLBACK_BETA = "server-side-fallback-2026-07-01"
 RETRY_ON_FALLBACK = frozenset({"timeout"} | {f"api_error:{name}" for name in (
     "RateLimitError", "ServerError", "InternalServerError", "OverloadedError", "ServiceUnavailableError",
     "GatewayTimeoutError", "DeadlineExceededError", "APIConnectionError")})
+MIN_FALLBACK_SEC = 3.0  # less time than this left of the caller's limit: the fallback model is not asked
 
 IMAGE_TOKEN_ESTIMATE = 1600
 JPEG_QUALITY = 90
@@ -204,14 +207,21 @@ class VLMClient:
     def ask(self, system: str, text: str, images: list[np.ndarray], schema: type[T], effort: str,
             timeout_sec: float, lane: Lane, wait_sec: float = 0.0) -> VLMResult[T]:
         model = self._model_for(lane)
+        started = self._now()
         result = self._ask_model(model, system, text, images, schema, effort, timeout_sec, lane, wait_sec)
         fallback = self.cfg.fallback_model
-        if result.value is None and fallback and fallback != model and result.error in RETRY_ON_FALLBACK:
+        # The caller's limit covers both models, so a fallback never doubles the wait.
+        left = timeout_sec + wait_sec - (self._now() - started)
+        if (result.value is None and fallback and fallback != model and result.error in RETRY_ON_FALLBACK
+                and left >= MIN_FALLBACK_SEC):
             # An outage or a used-up quota on one model, not a verdict on the request: ask the other model once.
             log.warning("VLM %s failed (%s); asking %s", model, result.error, fallback)
-            second = self._ask_model(fallback, system, text, images, schema, effort, timeout_sec, lane, wait_sec)
-            if second.value is None and (second.error or "").startswith(("unavailable", "local_only", "budget")):
-                # The fallback could not even be asked (no credentials, budget): the first error is the real one.
+            second = self._ask_model(fallback, system, text, images, schema, effort, min(timeout_sec, left), lane,
+                                     0.0)
+            if second.value is None and (second.error or "").startswith(
+                    ("unavailable", "local_only", "budget", "rate_limit")):
+                # The fallback could not even be asked (no credentials, budget, no free call slot in time):
+                # the first error is the real one.
                 self.last_error = result.error
                 return result
             result = second

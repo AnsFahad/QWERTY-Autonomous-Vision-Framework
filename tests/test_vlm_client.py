@@ -296,6 +296,45 @@ def test_fallback_models_reserve_a_declined_attempt_too():
         ((len("sysq") / 3) * in_p + 1000 * out_p) / 1e6)
 
 
+@pytest.mark.parametrize("spent,fallback_timeout", [(4.0, 26.0), (29.0, None)])
+def test_fallback_shares_the_callers_time_limit(stub_sdk, spent, fallback_timeout):
+    # The caller's limit covers both models: the fallback gets what is left, and is skipped when too little is.
+    create = stub_sdk.beta.messages.create
+    clock = [100.0]
+    timeouts = {}
+
+    def per_model(**kw):
+        timeouts[kw["model"]] = kw["timeout"]
+        if kw["model"] == "claude-opus-5-5":
+            clock[0] += spent
+            raise anthropic.RateLimitError("quota", response=SimpleNamespace(request=None, status_code=429,
+                                                                             headers={}), body=None)
+        return create(**kw)
+
+    stub_sdk.beta.messages.create = per_model
+    vlm = VLMClient(VLMConfig(model="claude-opus-5-5", fallback_model="claude-sonnet-5-5"), client=stub_sdk)
+    vlm._now = lambda: clock[0]
+    r = _ask(vlm)
+    assert timeouts["claude-opus-5-5"] == 30.0
+    if fallback_timeout is None:
+        assert "claude-sonnet-5-5" not in timeouts and r.error == "api_error:RateLimitError"
+    else:
+        assert timeouts["claude-sonnet-5-5"] == pytest.approx(fallback_timeout) and r.value == VERDICT
+
+
+def test_fallback_without_a_free_call_slot_keeps_the_first_error(stub_sdk):
+    def down(**kw):
+        raise anthropic.RateLimitError("quota", response=SimpleNamespace(request=None, status_code=429, headers={}),
+                                       body=None)
+
+    stub_sdk.beta.messages.create = down
+    vlm = VLMClient(VLMConfig(model="claude-opus-5-5", fallback_model="claude-sonnet-5-5"), client=stub_sdk)
+    slots = iter([True, False])  # the first call gets a slot, the fallback does not
+    vlm._acquire_slot = lambda lane, wait: next(slots)
+    r = _ask(vlm)
+    assert r.error == "api_error:RateLimitError" and vlm.last_error == "api_error:RateLimitError"
+
+
 @pytest.mark.parametrize("cls,status", [("OverloadedError", 529), ("InternalServerError", 500),
                                         ("ServiceUnavailableError", 503), ("RateLimitError", 429)])
 def test_fallback_on_default_provider_outage(stub_sdk, cls, status):

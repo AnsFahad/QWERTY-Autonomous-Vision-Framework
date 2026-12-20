@@ -23,7 +23,7 @@ import numpy as np
 from qwerty.collision.collision_detector import format_timestamp
 from qwerty.fast_path import Candidate, next_candidate_id
 from qwerty.montage import build_montage, build_side_by_side, build_verify_montage, format_ts, pick_evenly
-from qwerty.rules import normalized_speed
+from qwerty.rules import is_person, normalized_speed
 from qwerty.config import SemanticConfig
 from qwerty.schemas import DetectionPlan, IncidentVerdict, MatchVerdict, ModelVerdict
 from qwerty.video_source import TimedFrame
@@ -159,9 +159,9 @@ def _thumb(frame: np.ndarray) -> np.ndarray:
 
 
 def _close_pairs(live: list[dict]) -> dict:
-    """Union boxes of `person` pairs whose centre distance is under INTERACTION_RATIO mean box heights,
+    """Union boxes of person pairs whose centre distance is under INTERACTION_RATIO mean box heights,
     keyed by the pair's track ids."""
-    people = [(tr.get("id", -1 - n), tr["bbox"]) for n, tr in enumerate(live) if tr.get("class_name") == "person"]
+    people = [(tr.get("id", -1 - n), tr["bbox"]) for n, tr in enumerate(live) if is_person(tr.get("class_name"))]
     if len(people) < 2:
         return {}
     ids = [i for i, _ in people]
@@ -348,8 +348,9 @@ def _unverified(job: Job, error: str) -> VerifiedResult | None:
             verification_status="unverified_deterministic_fallback")
         return VerifiedResult(c, verdict, job.image, False, error)
     c = job.candidate
-    verdict = IncidentVerdict(
-        is_anomaly=True, mode=c.mode, anomaly_type=c.anomaly_type, severity="medium", confidence=0.5,
+    verdict = IncidentVerdict(  # an unchecked close call must not look as sure as a clear hit
+        is_anomaly=True, mode=c.mode, anomaly_type=c.anomaly_type, severity="low" if c.close_call else "medium",
+        confidence=0.3 if c.close_call else 0.5,
         reasoning=f"not verified: {error}", evidence_timestamp=format_timestamp(c.t_sec),
         verification_status="unverified_deterministic_fallback")
     return VerifiedResult(c, verdict, job.image, False, error)

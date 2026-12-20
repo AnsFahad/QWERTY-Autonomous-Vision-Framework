@@ -226,8 +226,18 @@ def test_cache_is_written_through_a_unique_temp_file(tmp_path):
 
 def test_one_object_named_twice_is_one_box(monkeypatch):
     # synonyms such as car / suv / vehicle must not give one object two boxes
-    det = make_detector(monkeypatch)
-    det.detect(FRAME)
-    assert det.model_stub.kwargs["agnostic_nms"] is True
-    det.track(FRAME)
-    assert det.model_stub.kwargs["agnostic_nms"] is True
+    classes = ("person", "car", "vehicle", "motorcycle")
+    twice = StubBoxes([[0, 0, 100, 100], [2, 2, 100, 100]], [0.6, 0.5], [1, 2], None)
+    det = make_detector(monkeypatch, boxes=twice, classes=classes)
+    assert [d["class_name"] for d in det.detect(FRAME)] == ["car"]
+    assert [d["class_name"] for d in det.track(FRAME)] == ["car"]
+
+
+def test_rider_and_motorcycle_keep_their_own_boxes(monkeypatch):
+    # A rider boxed tightly with the bike overlaps it heavily, but they are two different objects.
+    classes = ("person", "car", "vehicle", "motorcycle")
+    rider = StubBoxes([[0, 0, 100, 100], [0, 6, 100, 100]], [0.6, 0.5], [0, 3], None)
+    det = make_detector(monkeypatch, boxes=rider, classes=classes)
+    assert sorted(d["class_name"] for d in det.detect(FRAME)) == ["motorcycle", "person"]
+    assert sorted(d["class_name"] for d in det.track(FRAME)) == ["motorcycle", "person"]
+    assert det.model_stub.kwargs.get("agnostic_nms", False) is False

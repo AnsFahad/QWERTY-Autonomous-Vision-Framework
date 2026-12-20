@@ -23,7 +23,14 @@ CORE_VEHICLE_NAMES = ("car", "truck", "bus", "motorcycle", "bicycle")  # what th
 # Detector classes that count as vehicles; compiled plans often name synonyms such as "suv" or "vehicle".
 VEHICLE_NAMES = CORE_VEHICLE_NAMES + ("vehicle", "suv", "van", "pickup truck", "pickup", "sedan", "taxi", "jeep",
                                       "minivan", "lorry", "motorbike", "scooter")
+# Detector classes that are a person; compiled plans may name people in other words.
+PERSON_NAMES = frozenset({"person", "people", "man", "woman", "men", "women", "child", "children", "kid", "boy",
+                          "girl", "adult", "pedestrian", "human", "worker", "player"})
 EPS = 1e-6
+
+
+def is_person(class_name: str | None) -> bool:
+    return (class_name or "").strip().lower() in PERSON_NAMES
 
 DEFAULT_THRESHOLD = {"missing_attribute": 0.2, "proximity_interaction": 0.6, "rapid_velocity_spike": 2.5}
 DEFAULT_MIN_DURATION = {
@@ -321,7 +328,7 @@ class RuleEngine:
                 if a["id"] == b["id"] or (others is subs and a["id"] > b["id"]):
                     continue
                 d = _dist(_centre(a["bbox"]), _centre(b["bbox"])) / ((_h(a["bbox"]) + _h(b["bbox"])) * 0.5)
-                if a["class_name"] == b["class_name"] == "person" and not (_moved(a) or _moved(b)):
+                if is_person(a["class_name"]) and is_person(b["class_name"]) and not (_moved(a) or _moved(b)):
                     continue  # people standing still together are not interacting
                 if d < thr:
                     pairs.append((d, a, b))

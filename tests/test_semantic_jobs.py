@@ -134,6 +134,12 @@ def test_interaction_trigger_needs_the_pair_to_move():
     assert "interaction" not in [k for _, k in gate_run(moving, seconds=5, tracks_fn=lost)]
 
 
+def test_close_pair_under_other_person_names_is_an_interaction():
+    men = lambda i: [{**p, "class_name": "man"} for p in CLOSE_PAIR(i)]
+    got = gate_run(moving, seconds=3, tracks_fn=men)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "interaction")]
+
+
 def test_still_close_pair_only_heartbeats():
     got = gate_run(lambda i: tf(i), tracks_fn=CLOSE_PAIR)
     assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (30.0, "heartbeat")]
@@ -266,6 +272,20 @@ def test_match_verdict_mapping():
     assert r.verdict.evidence_timestamp == "00:03.000" and not r.rejected
     r2 = map_result(job, result(MatchVerdict(is_match=False, confidence=0.8, reasoning="no")), plan(), True)
     assert r2.rejected and not r2.verdict.is_anomaly
+
+
+def test_unchecked_close_call_match_has_low_confidence():
+    # A close call was sent to the VLM because similarity alone could not decide it; unchecked, it must
+    # not look as sure as a clear match.
+    ref = np.zeros((50, 50, 3), np.uint8)
+    clear = map_result(build_verify_job(match_candidate(), plan(), reference=ref), result(error="timeout"), plan(),
+                       True)
+    close = match_candidate()
+    close.close_call = True
+    near = map_result(build_verify_job(close, plan(), reference=ref), result(error="timeout"), plan(), True)
+    assert (clear.verdict.confidence, clear.verdict.severity) == (0.5, "medium")
+    assert (near.verdict.confidence, near.verdict.severity) == (0.3, "low")
+    assert near.verdict.verification_status == "unverified_deterministic_fallback" and not near.rejected
 
 
 def test_offline_motion_only_emits_nothing():

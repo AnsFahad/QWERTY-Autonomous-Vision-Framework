@@ -56,6 +56,7 @@ class Candidate:
     similarity: float | None = None
     wall_clock: str | None = None
     needs_vlm: bool = False
+    close_call: bool = False  # similarity alone could not tell this match from the runner-up
 
 
 @dataclass
