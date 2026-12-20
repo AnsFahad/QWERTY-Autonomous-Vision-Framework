@@ -126,6 +126,8 @@ def load_reference_image(path: str) -> np.ndarray:
         with Image.open(path) as im:
             im = ImageOps.exif_transpose(im)
             rgb = np.asarray(im.convert("RGB"))
+    except Image.DecompressionBombError as e:
+        raise ValueError("reference image is too large (too many pixels)") from e
     except (UnidentifiedImageError, OSError) as e:
         raise ValueError(f"cannot read reference image: {type(e).__name__}") from e
     if min(rgb.shape[:2]) < MIN_REFERENCE_PX:

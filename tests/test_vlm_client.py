@@ -248,6 +248,7 @@ def test_client_built_with_one_retry(monkeypatch):
         def __init__(self, **kwargs):
             seen.update(kwargs)
             self.beta = StubSDK().beta
+            self.api_key = "sk-test"
 
     monkeypatch.setattr(anthropic, "Anthropic", FakeAnthropic)
     vlm = VLMClient(VLMConfig())
@@ -264,3 +265,32 @@ def test_client_creation_error_makes_unavailable(monkeypatch):
     vlm = VLMClient(VLMConfig())
     r = _ask(vlm)
     assert r.error == "unavailable" and vlm.available is False
+
+
+def test_missing_credentials_are_named(monkeypatch):
+    """The SDK constructs without credentials and only fails per request; say why up front instead."""
+    no_creds = SimpleNamespace(api_key=None, auth_token=None, credentials=None, _credential_headers={})
+    monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: no_creds)
+    vlm = VLMClient(VLMConfig())
+    r = _ask(vlm)
+    assert r.error == "unavailable:no_credentials" and vlm.available is False
+    assert vlm.last_error == "unavailable:no_credentials"
+
+
+def test_profile_credentials_count(monkeypatch, stub_sdk):
+    for creds in (dict(credentials=object()), dict(_credential_headers={"x-api-key": "k"}), dict(auth_token="t")):
+        fields = dict(api_key=None, auth_token=None, credentials=None, _credential_headers={}) | creds
+        monkeypatch.setattr(anthropic, "Anthropic", lambda **kw: SimpleNamespace(**fields, beta=stub_sdk.beta))
+        assert _ask(VLMClient(VLMConfig())).error is None
+
+
+def test_fallback_models_reserve_a_declined_attempt_too():
+    """A declined attempt and the fallback attempt are billed separately, input and output each."""
+    cfg = VLMConfig(model=sorted(FALLBACK_MODELS)[0], max_tokens_verify=1000)
+    worst_price = max(price_for(m) for m in FALLBACK_MODELS)
+    expected = 2 * ((len("sys" + "q") / 3) * worst_price[0] + 1000 * worst_price[1]) / 1e6
+    assert VLMClient(cfg).reservation_usd("sys", "q", 0, "verify") == pytest.approx(expected)
+    plain = VLMConfig(model="claude-haiku-5-5", max_tokens_verify=1000)
+    in_p, out_p = price_for("claude-haiku-5-5")
+    assert VLMClient(plain).reservation_usd("sys", "q", 0, "verify") == pytest.approx(
+        ((len("sysq") / 3) * in_p + 1000 * out_p) / 1e6)

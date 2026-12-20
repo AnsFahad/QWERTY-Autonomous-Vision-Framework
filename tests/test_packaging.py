@@ -91,3 +91,18 @@ def test_image_builds_and_runs():
     assert native.returncode == 0, native.stderr[-2000:]
     uid = _docker("run", "--rm", "--entrypoint", "id", "qwerty:test", "-u", timeout=300)
     assert uid.returncode == 0 and uid.stdout.strip() not in ("", "0")
+
+
+def test_dockerfile_comments_name_no_key_variable():
+    """The key's variable name belongs in the README; comments in the image recipe stay generic."""
+    comments = [line for line in dockerfile() if line.lstrip().startswith("#")]
+    assert not [c for c in comments if "_API_KEY" in c]
+
+
+def test_git_requirements_are_pinned_to_a_commit():
+    """A moving branch would install whatever the repository holds on the day the image is built."""
+    import re
+
+    git_lines = [line for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines()
+                 if "git+" in line and not line.lstrip().startswith("#")]
+    assert git_lines and all(re.search(r"\.git@[0-9a-f]{40}\s*$", line) for line in git_lines), git_lines

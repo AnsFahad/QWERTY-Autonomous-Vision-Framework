@@ -1,5 +1,5 @@
 # QWERTY v2 image: the qwerty_search CLI by default; the API via --entrypoint uvicorn (see README).
-# Credentials are passed at run time only (-e ANTHROPIC_API_KEY, or a mounted profile directory);
+# Credentials are passed at run time only (the VLM key as an environment variable, see README);
 # model weights and videos are mounted read-only, never copied into the image.
 
 # ---- native C++ core -------------------------------------------------------

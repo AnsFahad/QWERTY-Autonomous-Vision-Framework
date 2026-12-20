@@ -178,3 +178,29 @@ def test_collision_rule_without_a_known_vehicle_class_gets_vehicles(fake_vlm, mo
     p = compile_prompt("two vehicles crash", fake_vlm, VLMConfig())
     assert p.source == "llm" and "car" in p.yolo_classes and "vehicle" in p.yolo_classes
     RuleEngine(p, {}, 30.0, (640, 480), mode)  # raised "collision_ttc needs at least one vehicle class"
+
+
+def test_duplicate_collision_rules_are_merged(fake_vlm):
+    """Each collision rule watches every vehicle class, so a second one would report the same crash again."""
+    fake_vlm.queue(_compiled(yolo_classes=["car", "truck"], needs_semantic_scan=False, event_labels=["crash"],
+                             fast_rules=[FastRule(type="collision_ttc", subject="car", label="car crash"),
+                                         FastRule(type="collision_ttc", subject="truck", label="truck crash"),
+                                         FastRule(type="object_presence", subject="truck", label="truck")]))
+    p = compile_prompt("car or truck crash", fake_vlm, VLMConfig())
+    assert [r.type for r in p.fast_rules] == ["collision_ttc", "object_presence"]
+    assert p.fast_rules[0].label == "car crash" and "truck" in p.yolo_classes
+    assert "duplicate collision_ttc" in p.source_reason
+
+
+def test_invented_zone_is_dropped_for_rules_that_work_anywhere(fake_vlm):
+    """The model was told there are no zones; a dwell rule still works without one, so it degrades."""
+    fake_vlm.queue(_compiled(fast_rules=[FastRule(type="dwell_time", subject="person", zone="lobby")]))
+    p = compile_prompt("someone loitering", fake_vlm, VLMConfig())
+    assert [(r.type, r.zone) for r in p.fast_rules] == [("dwell_time", None)]
+    assert "zone 'lobby'" in p.source_reason
+
+
+def test_invented_zone_on_zone_entry_still_needs_a_zone(fake_vlm):
+    fake_vlm.queue(_compiled(fast_rules=[FastRule(type="zone_entry", subject="person", zone="lobby")]))
+    with pytest.raises(MissingZoneError):
+        compile_prompt("someone enters the lobby", fake_vlm, VLMConfig())

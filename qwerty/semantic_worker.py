@@ -202,14 +202,14 @@ class SemanticWorker:
         if spec.kind == "scan":
             job = build_scan_job(spec.ring, spec.tracks, self.plan, sem.window_sec)
             job.trigger = spec.trigger
-            lane, wait = "scan", 0.0
+            lane, wait, effort = "scan", 0.0, vcfg.scan_effort
         else:
             job = build_verify_job(spec.candidate, self.plan, reference=self.reference)
-            lane, wait = "verify", sem.verify_wait_sec
+            lane, wait, effort = "verify", sem.verify_wait_sec, vcfg.verifier_effort
         if self.vlm is None:
             r = _error_result(self.no_vlm_error)
         else:
-            r = self.vlm.ask(SYSTEM_PROMPT, job.text, [job.image], schema_for(job), vcfg.verifier_effort,
+            r = self.vlm.ask(SYSTEM_PROMPT, job.text, [job.image], schema_for(job), effort,
                              vcfg.verifier_timeout_sec, lane, wait)
         return map_result(job, r, self.plan, vcfg.require_verification)
 

@@ -258,3 +258,18 @@ def test_stop_shuts_executor_down(fake_vlm):
     w.stop()
     assert made[0].n == 3 and made[0].shut
     assert not any(t.name == "qwerty-semantic-dispatch" and t.is_alive() for t in threading.enumerate())
+
+
+def test_scans_use_the_scan_effort_and_verification_its_own(fake_vlm):
+    fake_vlm.always(verdict())
+    cfg = SearchConfig()
+    cfg.semantic.heartbeat_sec = 0.0
+    cfg.vlm.verifier_effort = "high"  # the max preset raises verification only
+    w = SemanticWorker(cfg, plan(True), fake_vlm, executor_factory=SyncExecutor)
+    w.start()
+    feed(w, 3)
+    w.submit_candidate(candidate())
+    w.drain(5.0)
+    w.stop()
+    efforts = {r.lane: r.effort for r in fake_vlm.requests}
+    assert efforts == {"scan": "low", "verify": "high"}

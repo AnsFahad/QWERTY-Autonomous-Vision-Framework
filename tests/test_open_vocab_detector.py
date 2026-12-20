@@ -204,3 +204,21 @@ def test_yolo_world_detects_car_on_real_frame(tmp_path, monkeypatch):
     assert len(out) >= 1 and all(d["class_name"] == "car" for d in out)
     tracked = det.track(frame)
     assert all(isinstance(d["track_id"], int) for d in tracked)
+
+
+def test_cache_is_written_through_a_unique_temp_file(tmp_path):
+    """Two processes building the same vocabulary must not write into the same temp file."""
+    from qwerty.models import open_vocab_detector as ovd
+
+    used = []
+
+    class Model:
+        def save(self, p):
+            used.append(Path(p).name)
+            Path(p).write_bytes(b"weights")
+
+    target = tmp_path / "yolov8s-world_abc.pt"
+    ovd._save_atomically(Model(), target)
+    ovd._save_atomically(Model(), target)
+    assert target.read_bytes() == b"weights" and len(set(used)) == 2
+    assert not [p for p in tmp_path.iterdir() if p != target]

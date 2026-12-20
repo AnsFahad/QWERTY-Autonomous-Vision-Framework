@@ -224,12 +224,23 @@ def _post_validate(plan: DetectionPlan, zones: Sequence[str]) -> DetectionPlan:
     rules: list[FastRule] = []
     default_label = plan.event_labels[0] if plan.event_labels else "event"
 
+    has_collision = False
     for rule in plan.fast_rules:
+        if rule.type == "collision_ttc":
+            # One collision rule watches every vehicle class; a second would report each crash again.
+            if has_collision:
+                warnings.append("dropped duplicate collision_ttc rule")
+                continue
+            has_collision = True
         bound = [rule]
         if rule.zone is not None and rule.zone not in zones:
-            if not zones:
+            if not zones and rule.type == "zone_entry":
                 raise MissingZoneError(rule.zone)
-            if len(zones) == 1:
+            if not zones:
+                # No zones were given, yet the model named one; this rule also works anywhere in view.
+                warnings.append(f"ignored zone '{rule.zone}' on {rule.type} rule: no zones were given")
+                bound = [rule.model_copy(update={"zone": None})]
+            elif len(zones) == 1:
                 bound = [rule.model_copy(update={"zone": zones[0]})]
             else:
                 warnings.append(f"dropped {rule.type} rule: unknown zone '{rule.zone}'")

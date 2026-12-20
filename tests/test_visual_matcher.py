@@ -372,3 +372,11 @@ def _cuda():
         return torch.cuda.is_available()
     except Exception:
         return False
+
+
+def test_decompression_bomb_is_a_clear_error(tmp_path, monkeypatch):
+    path = tmp_path / "big.png"
+    Image.new("RGB", (400, 400)).save(path)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1000)  # 160 000 px is now over twice the limit
+    with pytest.raises(ValueError, match="too large"):
+        load_reference_image(str(path))

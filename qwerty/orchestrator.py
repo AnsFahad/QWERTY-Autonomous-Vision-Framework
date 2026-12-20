@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import logging
 import math
+import queue
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -119,7 +121,7 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
                 from qwerty.visual_matcher import ImageEmbedder
                 m = cfg.matcher
                 embedder = ImageEmbedder(m.clip_model, m.clip_pretrained, cfg.base.yolo.device, m.precision,
-                                         cpu_below_free_vram_gb=m.cpu_below_free_vram_gb)
+                                         cpu_below_free_vram_gb=_clip_cpu_threshold_gb(cfg, perception is None))
             classes = classify_reference(reference, embedder, active_vlm)
         if request.prompt and request.prompt.strip():
             plan = compile_prompt(request.prompt, active_vlm, cfg.vlm, zones=list(request.zones))
@@ -231,9 +233,8 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
                 img = _annotate(tf.frame, tracks)
                 if request.save_video:
                     if writer is None:
-                        writer = cv2.VideoWriter(request.save_video, cv2.VideoWriter_fourcc(*"mp4v"),
-                                                 source.process_fps, (img.shape[1], img.shape[0]))
-                    writer.write(img)
+                        writer = AnnotatedVideo(request.save_video, source.process_fps)
+                    writer.put(img, tf.t_sec)
                 if request.display:
                     cv2.imshow("QWERTY", img)
                     if cv2.waitKey(1) & 0xFF == ord("q"):
@@ -255,7 +256,7 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
             worker.stop()
             source.close()
             if writer is not None:
-                writer.release()
+                writer.close()
             if request.display:
                 try:
                     cv2.destroyAllWindows()
@@ -296,6 +297,64 @@ def _summary(frames, first_t, last_tf, source, timer, vlm, worker, plan, state, 
         "drain_unverified": wstats["drain_unverified"],
         "plan_source": plan.source, "plan_source_reason": plan.source_reason, "interrupted": interrupted,
     }
+
+
+class AnnotatedVideo:
+    """Writes the annotated video on its own thread; the frame loop only enqueues.
+
+    Frames are placed by their timestamps at a fixed rate, so a live run that processes fewer frames than its
+    nominal rate still plays back in real time: gaps repeat the previous frame, and frames that share a slot keep
+    the newest.
+    """
+
+    QUEUE_FRAMES = 120
+
+    def __init__(self, path: str, fps: float) -> None:
+        self.path, self.fps = path, float(fps)
+        self.dropped = 0
+        self._queue: queue.Queue = queue.Queue(maxsize=self.QUEUE_FRAMES)
+        self._thread = threading.Thread(target=self._run, name="qwerty-video-writer", daemon=True)
+        self._thread.start()
+
+    def put(self, img: np.ndarray, t_sec: float) -> None:
+        try:
+            self._queue.put_nowait((img, t_sec))
+        except queue.Full:
+            self.dropped += 1
+
+    def close(self) -> None:
+        self._queue.put(None)
+        self._thread.join()
+        if self.dropped:
+            log.warning("annotated video: %d frames dropped because writing fell behind", self.dropped)
+
+    def _run(self) -> None:
+        writer = last = None
+        written, t0 = 0, None
+        try:
+            while (item := self._queue.get()) is not None:
+                img, t = item
+                if writer is None:
+                    writer = cv2.VideoWriter(self.path, cv2.VideoWriter_fourcc(*"mp4v"), self.fps,
+                                             (img.shape[1], img.shape[0]))
+                    t0 = t
+                slot = round((t - t0) * self.fps)
+                while last is not None and written < slot:
+                    writer.write(last)
+                    written += 1
+                last = img
+            if last is not None:
+                writer.write(last)
+        except Exception:  # noqa: BLE001 - a failed recording must not stop the search
+            log.exception("could not write the annotated video")
+        finally:
+            if writer is not None:
+                writer.release()
+
+
+def _clip_cpu_threshold_gb(cfg: SearchConfig, detector_pending: bool) -> float:
+    """Free VRAM below which CLIP runs on the CPU; it loads first, so leave room for the detector."""
+    return cfg.matcher.cpu_below_free_vram_gb + (cfg.fast.vram_gb if detector_pending else 0.0)
 
 
 def _annotate(frame: np.ndarray, tracks: list[dict]) -> np.ndarray:

@@ -267,7 +267,7 @@ def _unverified(job: Job, error: str) -> VerifiedResult | None:
     if job.kind == "scan":
         # Only a run with no VLM at all reports unverified scan activity; an online scan that cannot be made
         # (rate limit, budget, timeout, bad reply) is skipped rather than reported.
-        if job.trigger not in UNVERIFIED_SCAN_TRIGGERS or error not in NO_VLM_ERRORS:
+        if job.trigger not in UNVERIFIED_SCAN_TRIGGERS or error.split(":")[0] not in NO_VLM_ERRORS:
             return None
         label = f"{job.trigger}_activity"
         n = len(job.tiles)
