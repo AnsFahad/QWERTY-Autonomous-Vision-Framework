@@ -430,4 +430,4 @@ def test_job_status_carries_run_warnings(tmp_path):
         body = wait(client, submit(client).json()["job_id"])
     assert body["status"] == "done"
     assert body["warnings"][0].startswith("The VLM could not read the prompt (api_error:RateLimitError)")
-    assert "4 of 4 scans got no answer; part of the video was not checked" in body["warnings"]
+    assert "4 of 4 scans got no answer, so part of the video was not checked." in body["warnings"]

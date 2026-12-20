@@ -121,7 +121,7 @@ def _run_with_summary(monkeypatch, tmp_path, **summary):
 
 def test_unchecked_scans_are_reported(monkeypatch, tmp_path, capsys):
     assert _run_with_summary(monkeypatch, tmp_path, scans=6, failed_scans=1, dropped_scans=2) == 0
-    assert "3 of 6 scans got no answer; part of the video was not checked" in capsys.readouterr().err
+    assert "3 of 6 scans got no answer, so part of the video was not checked." in capsys.readouterr().err
 
 
 def test_fallback_plan_is_reported(monkeypatch, tmp_path, capsys):

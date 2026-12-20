@@ -280,6 +280,13 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
     return SearchResult(run_dir, plan, incidents, summary)
 
 
+UNVERIFIED_PREFIX = "not verified: "
+# Unverified on purpose: the user asked for no VLM, or for no verification.
+UNVERIFIED_BY_CHOICE = {"local_only", "not_requested"}
+UNVERIFIED_TEXT = {"verify_queue_full": "the VLM was too busy",
+                   "drain_timeout": "the run ended before the VLM answered"}
+
+
 def run_warnings(summary: dict, incidents=()) -> list[str]:
     """Plain-language notes on everything that silently made a run weaker than asked."""
     out = []
@@ -288,12 +295,22 @@ def run_warnings(summary: dict, incidents=()) -> list[str]:
         out.append(f"The VLM could not read the prompt ({reason}), so a simpler keyword plan was used.")
     unchecked = summary.get("failed_scans", 0) + summary.get("dropped_scans", 0)
     if unchecked:
-        out.append(f"{unchecked} of {summary.get('scans', 0)} scans got no answer; part of the video was not checked")
-    error = summary.get("vlm_last_error")
-    unverified = sum(1 for i in incidents if i.verdict.verification_status != "vlm_verified")
-    if unverified and error and error != "local_only":
-        noun = "incident" if unverified == 1 else "incidents"
-        out.append(f"{unverified} {noun} could not be checked by the VLM ({error})")
+        out.append(f"{unchecked} of {summary.get('scans', 0)} scans got no answer, "
+                   "so part of the video was not checked.")
+    # Each incident carries the reason it was not verified; the run's last error may be about another call.
+    causes: dict[str, int] = {}
+    for inc in incidents:
+        if inc.verdict.verification_status == "vlm_verified":
+            continue
+        text = inc.verdict.reasoning or ""
+        error = text[len(UNVERIFIED_PREFIX):] if text.startswith(UNVERIFIED_PREFIX) else ""
+        if not error or error.split(":")[0] in UNVERIFIED_BY_CHOICE:
+            continue
+        cause = UNVERIFIED_TEXT.get(error, error)
+        causes[cause] = causes.get(cause, 0) + 1
+    for cause, n in causes.items():
+        noun = "incident" if n == 1 else "incidents"
+        out.append(f"{n} {noun} could not be checked by the VLM ({cause}).")
     return out
 
 
