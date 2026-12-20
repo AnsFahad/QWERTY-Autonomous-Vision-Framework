@@ -244,7 +244,8 @@ class VisualMatcher:
     def _decide(self, tf: TimedFrame, tr: dict, st: _Track) -> None:
         cfg, tid, t = self.cfg, tr["id"], tf.t_sec
         if st.matched:
-            leads = st.ema > max((e for k, (_, e) in self._competitors.items() if k != tid), default=0.0)
+            others = [e for k, (_, e) in self._competitors.items() if k != tid]
+            leads = bool(others) and st.ema > max(others)  # alone in view, there is nothing to lead
             if st.ema < cfg.sim_threshold - cfg.exit_margin and not (leads and st.ema >= MATCH_HOLD_FLOOR):
                 self.on_episode(EpisodeUpdate(("visual_match", tid), "exit", st.last_match_t))
                 del self._tracks[tid]

@@ -191,6 +191,16 @@ def test_exit_event_sets_end():
     assert [e.kind for e in eps2].count("exit") == 1
 
 
+def test_drifted_match_alone_in_view_is_not_held():
+    # The hold compares the match with others in view; with no one left to compare, a track drifted
+    # below the exit level (for example after an ID switch onto someone else) ends like any other.
+    m, _, got, eps = make(vlm_available=True)
+    run(m, [[(1, 0.80, box(0)), (2, 0.55, box(1))]] * 30)
+    assert [c.track_ids for c in got] == [(1,)]
+    run(m, [[(1, 0.60, box(0))]] * 400, start=30)
+    assert [e.kind for e in eps].count("exit") == 1
+
+
 def test_matched_target_drifting_but_still_best_is_kept():
     # Real clip: walking towards the camera, the target's similarity drifted from 0.81 to 0.60 while the
     # person beside him stayed near 0.55; he was in view until the end.
