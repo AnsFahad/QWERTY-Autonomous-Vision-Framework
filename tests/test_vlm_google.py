@@ -312,3 +312,9 @@ def test_an_api_error_logs_its_code_and_status(stub, caplog):
     stub.error = genai_errors.ServerError(503, {"error": {"code": 503, "message": "busy", "status": "UNAVAILABLE"}})
     assert _ask(_vlm(stub)).error == "api_error:ServerError"
     assert "503 UNAVAILABLE" in caplog.text
+
+
+def test_automatic_function_calling_is_off(stub):
+    """No tools are ever sent; leaving it on makes the library log a line on every call."""
+    _ask(_vlm(stub))
+    assert stub.last["config"].automatic_function_calling.disable is True

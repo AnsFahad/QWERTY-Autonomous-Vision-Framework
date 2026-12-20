@@ -174,6 +174,10 @@ def main(argv: list[str] | None = None) -> int:
     print_incidents(res.incidents)
     s = res.summary
     print(f"frames: {s['frames']}  avg fps: {s['avg_fps']}  VLM spend: ${s['spent_usd']:.4f}")
+    unchecked = s["failed_scans"] + s["dropped_scans"]
+    if unchecked:
+        print(f"warning: {unchecked} of {s['scans']} scans got no answer; part of the video was not checked",
+              file=sys.stderr)
     print(f"run folder: {res.run_dir}")
     return 0
 

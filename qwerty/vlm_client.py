@@ -360,6 +360,8 @@ class VLMClient:
             response_mime_type="application/json",
             response_json_schema=_google_schema(schema),
             thinking_config=t.ThinkingConfig(thinking_level=level) if level else None,
+            # No tools are sent; left on, the library logs a line about it on every call.
+            automatic_function_calling=t.AutomaticFunctionCallingConfig(disable=True),
             http_options=t.HttpOptions(timeout=int(timeout_sec * 1000),
                                        retry_options=t.HttpRetryOptions(attempts=self.cfg.max_retries + 1)),
         )

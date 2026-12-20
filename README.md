@@ -249,7 +249,7 @@ Each run writes a folder under `runs/` (or `--out`):
 | `snapshots/`, `montages/` | the boxed frames and contact sheets each incident was judged on |
 | `rejected.jsonl` | candidates the VLM rejected |
 | `plan.json` | how the prompt was compiled into classes, rules and scans |
-| `summary.json` | frame counts, FPS, per-stage timings (`stage_ms` p50/p95), and VLM calls and spend per lane |
+| `summary.json` | frame counts, FPS, per-stage timings (`stage_ms` p50/p95), VLM calls and spend per lane, and how many scans went unanswered (`failed_scans`, `dropped_scans` out of `scans`) |
 | `vlm_calls.jsonl` | one line per VLM call: lane, model, tokens, cost, latency, stop reason; never the frames or the key |
 
 `--save-video out.mp4` adds an annotated copy; `--display` shows it live.
@@ -296,6 +296,7 @@ On Google's free tier, the content you send may be used to improve Google's prod
 - The detector is checked against YOLOv8n on one overpass clip (recall of its car boxes 0.96). It is not yet measured against hand-labelled ground truth, and small or partly hidden vehicles are missed more often.
 - The synthetic collision clip tests the rules and trackers, not the detector: its cars are drawings that real detectors do not see. See `eval/README.md` to score your own labelled clips.
 - Without a VLM, `semantic_action` prompts find nothing, and other incidents stay unverified, so expect more false positives.
+- A scan that fails (timeout, rate limit, budget, server error), is dropped from a full queue or is still waiting when the run ends leaves that stretch of video unchecked. The CLI prints a warning with the count.
 - The `max` preset is too slow for live sources on a 4 GB GPU.
 
 ---

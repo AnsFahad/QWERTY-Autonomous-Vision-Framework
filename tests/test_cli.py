@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 from pathlib import Path
+from types import SimpleNamespace
 
 import cv2
 import numpy as np
@@ -108,3 +109,21 @@ def test_success_prints_report_and_run_dir(tmp_path, capsys):
                      "--tracker", "historical_iou", "--device", "cpu"])
     text = capsys.readouterr().out
     assert code == 0 and str(out) in text and "keyword_fallback" in text and "local_only" in text
+
+
+def _run_with_summary(monkeypatch, tmp_path, **summary):
+    plan = SimpleNamespace(source="llm", source_reason="", yolo_classes=["car"])
+    s = {"frames": 10, "avg_fps": 1.0, "spent_usd": 0.0, "scans": 0, "failed_scans": 0, "dropped_scans": 0} | summary
+    res = SimpleNamespace(plan=plan, incidents=[], summary=s, run_dir=tmp_path)
+    monkeypatch.setattr(cli, "run_search", lambda *a, **k: res)
+    return cli.main(["--video", "v.mp4", "--prompt", "p"])
+
+
+def test_unchecked_scans_are_reported(monkeypatch, tmp_path, capsys):
+    assert _run_with_summary(monkeypatch, tmp_path, scans=6, failed_scans=1, dropped_scans=2) == 0
+    assert "3 of 6 scans got no answer; part of the video was not checked" in capsys.readouterr().err
+
+
+def test_no_scan_warning_when_every_scan_was_answered(monkeypatch, tmp_path, capsys):
+    assert _run_with_summary(monkeypatch, tmp_path, scans=6) == 0
+    assert "scans" not in capsys.readouterr().err

@@ -266,7 +266,7 @@ def test_summary_has_stage_ms_and_stride(tmp_path, clip, fake_vlm):
     for key in ("frames", "duration_sec", "src_fps", "process_fps", "stride", "avg_fps", "stage_ms", "live_drops",
                 "vlm_calls_by_lane", "spent_by_lane", "spent_usd", "vlm_last_error", "dropped_scans",
                 "overflow_unverified", "drain_unverified", "incidents", "rejected", "plan_source",
-                "plan_source_reason", "interrupted"):
+                "plan_source_reason", "interrupted", "scans", "failed_scans"):
         assert key in s, key
     assert s["stride"] == 1 and s["frames"] == 120 and s["interrupted"] is False
     assert {"perception", "rules", "semantic", "results"} <= set(s["stage_ms"])
