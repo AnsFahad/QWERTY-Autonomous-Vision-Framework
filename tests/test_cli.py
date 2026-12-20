@@ -124,6 +124,17 @@ def test_unchecked_scans_are_reported(monkeypatch, tmp_path, capsys):
     assert "3 of 6 scans got no answer; part of the video was not checked" in capsys.readouterr().err
 
 
+def test_fallback_plan_is_reported(monkeypatch, tmp_path, capsys):
+    assert _run_with_summary(monkeypatch, tmp_path, plan_source="keyword_fallback",
+                             plan_source_reason="api_error:RateLimitError") == 0
+    assert "warning: The VLM could not read the prompt (api_error:RateLimitError)" in capsys.readouterr().err
+
+
 def test_no_scan_warning_when_every_scan_was_answered(monkeypatch, tmp_path, capsys):
     assert _run_with_summary(monkeypatch, tmp_path, scans=6) == 0
     assert "scans" not in capsys.readouterr().err
+
+
+def test_fallback_model_flag():
+    _, cfg = build("--video", "v.mp4", "--prompt", "p", "--fallback-model", "gemini-3.5-flash-lite")
+    assert cfg.vlm.fallback_model == "gemini-3.5-flash-lite"

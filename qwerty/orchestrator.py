@@ -33,7 +33,7 @@ from qwerty.timing import StageTimer
 from qwerty.video_source import LIVE_PREFIXES, VideoSource
 from qwerty.vlm_client import LANES, VLMResult
 
-__all__ = ["SearchRequest", "SearchResult", "run_search"]
+__all__ = ["SearchRequest", "SearchResult", "run_search", "run_warnings"]
 
 log = logging.getLogger("qwerty.orchestrator")
 
@@ -278,6 +278,23 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
             logging.getLogger("qwerty").removeHandler(handler)
             handler.close()
     return SearchResult(run_dir, plan, incidents, summary)
+
+
+def run_warnings(summary: dict, incidents=()) -> list[str]:
+    """Plain-language notes on everything that silently made a run weaker than asked."""
+    out = []
+    reason = summary.get("plan_source_reason") or ""
+    if summary.get("plan_source") == "keyword_fallback" and reason and reason != "local_only":
+        out.append(f"The VLM could not read the prompt ({reason}), so a simpler keyword plan was used.")
+    unchecked = summary.get("failed_scans", 0) + summary.get("dropped_scans", 0)
+    if unchecked:
+        out.append(f"{unchecked} of {summary.get('scans', 0)} scans got no answer; part of the video was not checked")
+    error = summary.get("vlm_last_error")
+    unverified = sum(1 for i in incidents if i.verdict.verification_status != "vlm_verified")
+    if unverified and error and error != "local_only":
+        noun = "incident" if unverified == 1 else "incidents"
+        out.append(f"{unverified} {noun} could not be checked by the VLM ({error})")
+    return out
 
 
 def _summary(frames, first_t, last_tf, source, timer, vlm, worker, plan, state, interrupted, elapsed) -> dict:

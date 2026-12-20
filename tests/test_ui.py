@@ -67,3 +67,11 @@ def test_static_traversal_blocked(tmp_path):
     with client(tmp_path) as c:
         for path in ("/static/..%2Fserver.py", "/static/..%5Cserver.py", "/static/%2E%2E/server.py"):
             assert c.get(path).status_code == 404, path
+
+
+def test_run_warnings_are_shown_as_text():
+    static = Path(server.__file__).parent / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    js = (static / "app.js").read_text(encoding="utf-8")
+    assert 'id="warnings"' in html
+    assert "job.warnings" in js and "showWarnings" in js
