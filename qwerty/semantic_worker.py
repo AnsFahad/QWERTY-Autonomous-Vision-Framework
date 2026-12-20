@@ -189,6 +189,8 @@ class SemanticWorker:
             except RuntimeError:  # executor already shut down
                 with self._lock:
                     self._inflight.pop(spec.id, None)
+                    if spec.kind == "scan" and not spec.abandoned:
+                        self._count_cut_off_scan()
                 if spec.kind == "verify":
                     self._put(self._fallback(spec, "error:shutdown"))
                 return

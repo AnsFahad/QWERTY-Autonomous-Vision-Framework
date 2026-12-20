@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Literal
 
 import httpx
+import httpx2
 import numpy as np
 import pydantic
 import pytest
@@ -318,3 +319,25 @@ def test_automatic_function_calling_is_off(stub):
     """No tools are ever sent; leaving it on makes the library log a line on every call."""
     _ask(_vlm(stub))
     assert stub.last["config"].automatic_function_calling.disable is True
+
+
+@pytest.mark.parametrize("exc,err", [
+    (httpx2.ReadTimeout("slow"), "timeout"),
+    (httpx2.ConnectTimeout("slow"), "timeout"),
+    (httpx2.ConnectError("down"), "api_error:ConnectError"),
+])
+def test_the_librarys_transport_errors_are_classified(stub, exc, err, caplog):
+    stub.error = exc
+    assert _ask(_vlm(stub)).error == err
+    assert "unexpected" not in caplog.text
+
+
+@pytest.mark.parametrize("exc", [httpx2.LocalProtocolError("Illegal header value b'SECRET\\nKEY'"),
+                                 ValueError("bad header SECRET")])
+def test_error_text_is_never_logged(stub, exc, caplog, tmp_path):
+    """A broken key makes the transport quote it in the exception message."""
+    stub.error = exc
+    vlm = VLMClient(VLMConfig(model=MODEL), client=stub, call_log=tmp_path / "calls.jsonl")
+    r = _ask(vlm)
+    assert type(exc).__name__ in r.error
+    assert "SECRET" not in caplog.text + (tmp_path / "calls.jsonl").read_text(encoding="utf-8")

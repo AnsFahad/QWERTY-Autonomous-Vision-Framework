@@ -40,6 +40,15 @@ try:
 except ImportError:  # lanes on a Google model then report themselves unavailable
     genai = genai_errors = genai_types = None  # type: ignore[assignment]
 
+try:
+    import httpx2  # what the Google library sends requests with; its errors are not httpx errors
+except ImportError:
+    httpx2 = None  # type: ignore[assignment]
+
+_HTTP_LIBS = tuple(lib for lib in (httpx, httpx2) if lib is not None)
+HTTP_TIMEOUTS = tuple(lib.TimeoutException for lib in _HTTP_LIBS)
+HTTP_ERRORS = tuple(lib.HTTPError for lib in _HTTP_LIBS)
+
 log = logging.getLogger(__name__)
 
 T = TypeVar("T")
@@ -476,11 +485,12 @@ class VLMClient:
         if genai_errors is not None and isinstance(exc, genai_errors.APIError):
             log.warning("VLM API error: %s %s", exc.code, exc.status)
             return "api_error:RateLimitError" if exc.code == 429 else f"api_error:{type(exc).__name__}"
-        if isinstance(exc, httpx.TimeoutException):
+        if isinstance(exc, HTTP_TIMEOUTS):
             return "timeout"
-        if isinstance(exc, httpx.HTTPError):
+        if isinstance(exc, HTTP_ERRORS):
             return f"api_error:{type(exc).__name__}"
-        log.exception("unexpected VLM call failure")
+        # The type only: an error message or traceback can quote request headers, and so the key.
+        log.warning("unexpected VLM call failure: %s", type(exc).__name__)
         return f"error:{type(exc).__name__}"
 
     def _write_log(self, lane: str, requested: str, r: VLMResult, category: str | None) -> None:

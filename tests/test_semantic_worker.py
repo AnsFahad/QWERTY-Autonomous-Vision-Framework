@@ -316,3 +316,16 @@ def test_scans_cut_off_by_the_drain_are_counted_as_failed(fake_vlm):
     w.stop()
     s = w.stats()
     assert s["scans"] == queued and s["failed_scans"] == queued
+
+
+def test_a_scan_the_executor_refuses_is_counted(fake_vlm):
+    class Refusing(SyncExecutor):
+        def submit(self, fn, *args, **kwargs):
+            raise RuntimeError("can't start new thread")
+
+    w = make_worker(fake_vlm, executor_factory=Refusing, heartbeat_sec=0.0, sample_interval_sec=0.1)
+    feed(w, 30)
+    w.start()
+    assert wait_for(lambda: w.stats()["failed_scans"] > 0)
+    w.stop()
+    assert w.stats()["scans"] == w.stats()["failed_scans"]
