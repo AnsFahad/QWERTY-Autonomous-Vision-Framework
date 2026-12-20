@@ -118,3 +118,25 @@ def test_make_eval_clips_writes_clip_and_ground_truth(tmp_path):
     data = json.loads(gt.read_text(encoding="utf-8"))
     assert data == {"video": "synthetic_collision.mp4",
                     "events": [{"type": "collision", "start_sec": 136 / 30, "end_sec": 165 / 30}]}
+
+
+def test_synthetic_clip_is_the_same_every_time(tmp_path):
+    """The feed adds sensor noise; unseeded, every run scored a different clip."""
+    import numpy as np
+
+    from scripts.make_eval_clips import make_synthetic_collision
+
+    def decoded(name):
+        cap = cv2.VideoCapture(str(make_synthetic_collision(tmp_path / name, frames=10)[0]))
+        frames = []
+        while (read := cap.read())[0]:
+            frames.append(read[1])
+        cap.release()
+        return np.stack(frames)
+
+    np.random.seed(123)
+    expected_next = np.random.rand()
+    np.random.seed(123)
+    first = decoded("a")
+    assert np.random.rand() == expected_next  # the caller's random state is left alone
+    assert np.array_equal(first, decoded("b"))
