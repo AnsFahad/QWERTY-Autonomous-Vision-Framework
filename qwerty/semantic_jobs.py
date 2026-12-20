@@ -39,9 +39,17 @@ SYSTEM_PROMPT = (
     "attributes. Be conservative: when the evidence is unclear, say there is no anomaly."
 )
 INSTRUCTION = ("Judge only what is visible. Answer with tile numbers, not times. "
-               "Set is_anomaly true only when the event described under 'What to look for' itself is visible; "
-               "a near miss, a skid or swerve without contact, people standing or walking together, and play "
-               "or sport are not that event. If evidence is insufficient, set is_anomaly false.")
+               "Set is_anomaly true only when the event described under 'What to look for' itself is visible. "
+               "If evidence is insufficient, set is_anomaly false.")
+# Scenes that look like an event without being it, by event: (label words, [(look-alike, prompt words that ask
+# for the look-alike itself)]). A look-alike the prompt asks for is never excluded.
+LOOK_ALIKES = (
+    (("collision", "crash", "accident", "impact"),
+     [("a near miss", ("near miss",)), ("a skid or swerve without contact", ("skid", "swerve"))]),
+    (("fight", "assault", "attack", "violence", "brawl", "altercation"),
+     [("people standing or walking together", ("walking", "standing", "together", "group")),
+      ("play or sport", ("play", "sport", "game"))]),
+)
 
 THUMB_LONG_SIDE = 160
 MOTION_LAG_SEC = 0.5
@@ -187,11 +195,24 @@ def _text(kind: str, plan: DetectionPlan, tiles: Sequence[TimedFrame], extra: st
         f"What to look for: {plan.vlm_rubric}",
         f"Event labels: {', '.join(plan.event_labels)}.",
         extra,
+        _look_alikes(plan),
         "Tiles:",
         *(f"  tile {n}: {format_ts(t.t_sec)}" for n, t in enumerate(tiles, 1)),
         INSTRUCTION,
     ]
     return "\n".join(line for line in lines if line)
+
+
+def _look_alikes(plan: DetectionPlan) -> str:
+    labels = " ".join(plan.event_labels).lower()
+    prompt = (plan.prompt or "").lower()
+    items = []
+    for words, alikes in LOOK_ALIKES:
+        if any(w in labels for w in words):
+            items += [text for text, asked in alikes if not any(w in prompt for w in asked) and text not in items]
+    if not items:
+        return ""
+    return f"Looks similar but is not that event: {'; '.join(items)}."
 
 
 def build_scan_job(ring: list[TimedFrame], tracks_by_frame: Mapping[int, list[dict]] | None,

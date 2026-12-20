@@ -13,13 +13,12 @@ from qwerty.vlm_client import VLMResult
 
 FPS = 30.0
 INSTRUCTION = ("Judge only what is visible. Answer with tile numbers, not times. "
-               "Set is_anomaly true only when the event described under 'What to look for' itself is visible; "
-               "a near miss, a skid or swerve without contact, people standing or walking together, and play "
-               "or sport are not that event. If evidence is insufficient, set is_anomaly false.")
+               "Set is_anomaly true only when the event described under 'What to look for' itself is visible. "
+               "If evidence is insufficient, set is_anomaly false.")
 
 
-def plan(labels=("fight",), scan=True):
-    return DetectionPlan(prompt="p", yolo_classes=["person"], fast_rules=[], needs_semantic_scan=scan,
+def plan(labels=("fight",), scan=True, prompt="p"):
+    return DetectionPlan(prompt=prompt, yolo_classes=["person"], fast_rules=[], needs_semantic_scan=scan,
                          vlm_rubric="People fighting in public.", event_labels=list(labels), source="keyword_fallback")
 
 
@@ -184,6 +183,22 @@ def test_scan_job_has_four_tiles_with_timestamps():
         assert f"{n}" in job.text and f"[{int(mm):02d}:{ss:06.3f}]" in job.text
     assert "People fighting in public." in job.text and "fight" in job.text and INSTRUCTION in job.text
     assert "scan" in job.text
+
+
+def _scan_text(labels, prompt="p"):
+    return build_scan_job([tf(i, t=i / 8) for i in range(24)], None, plan(labels, prompt=prompt), 3.0).text
+
+
+def test_look_alikes_are_excluded_only_for_the_events_they_mimic():
+    crash = _scan_text(("collision",))
+    assert "a near miss" in crash and "a skid or swerve without contact" in crash and "play" not in crash
+    fight = _scan_text(("fight",))
+    assert "people standing or walking together" in fight and "play or sport" in fight and "near miss" not in fight
+    # A search for the look-alike itself is never told to answer no.
+    assert "not that event" not in _scan_text(("near_miss",), prompt="near misses between cars and cyclists")
+    assert "not that event" not in _scan_text(("group_walking",), prompt="a group of people walking together")
+    asked = _scan_text(("collision",), prompt="collisions or near misses")
+    assert "a near miss" not in asked and "a skid or swerve without contact" in asked
 
 
 def test_system_prompt_is_stable_public_safety():
