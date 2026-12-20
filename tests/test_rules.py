@@ -253,18 +253,42 @@ def test_normalized_speed():
     assert normalized_speed(grow) is None  # height changed > 30 %
 
 
+def swaying(tid, x, i, still=False, **kw):
+    """A person 100 px tall whose box (unless `still`) sways 10 px sideways every frame from frame 1."""
+    dx = 0 if still else 10 * (i % 2)
+    return person(tid, [x + dx, 200, x + 40 + dx, 300], age=30 + i, **kw)
+
+
+MOVED_AT = 1 / 30  # the first frame with movement in the box history
+
+
 def test_proximity_caps_pairs():
-    crowd = [[person(k + 1, [400 + 15 * k, 200, 440 + 15 * k, 300], age=30) for k in range(10)]] * 45
+    crowd = [[swaying(k + 1, 400 + 15 * k, i) for k in range(10)] for i in range(45)]
     hits = run(engine(["person"], [FastRule(type="proximity_interaction", subject="person")]), crowd)
-    assert all(h == [] for h in hits[:30])
-    assert all(len(h) == 1 and h[0].track_ids == () for h in hits[30:])
+    assert all(h == [] for h in hits[:31])
+    assert all(len(h) == 1 and h[0].track_ids == () for h in hits[31:])
 
 
 def test_proximity_pair():
-    pair = [[person(1, [400, 200, 440, 300], age=30), person(2, [430, 200, 470, 300], age=30),
-             person(3, [900, 200, 940, 300], age=30)]] * 40
+    pair = [[swaying(1, 400, i), swaying(2, 430, i), swaying(3, 900, i)] for i in range(40)]
     hits = run(engine(["person"], [FastRule(type="proximity_interaction", subject="person")]), pair)
-    assert first_hit(hits) == pytest.approx(1.0) and hits[-1][0].track_ids == (1, 2)
+    assert first_hit(hits) == pytest.approx(MOVED_AT + 1.0) and hits[-1][0].track_ids == (1, 2)
+
+
+def test_proximity_still_people_never_fire():
+    # Two people standing still side by side for 40 s: close, but nothing happens between them.
+    still = [[swaying(1, 400, i, still=True), swaying(2, 430, i, still=True)] for i in range(1200)]
+    rule = FastRule(type="proximity_interaction", subject="person")
+    assert first_hit(run(engine(["person"], [rule]), still)) is None
+    one_moves = [[swaying(1, 400, i), swaying(2, 430, i, still=True)] for i in range(40)]
+    assert first_hit(run(engine(["person"], [rule]), one_moves)) == pytest.approx(MOVED_AT + 1.0)
+
+
+def test_proximity_object_pair_needs_no_motion():
+    # Only person-person pairs need motion: a still knife next to a still person still counts.
+    frames = [[person(1, [400, 200, 440, 300], age=30), obj(2, "knife", [430, 250, 450, 270], age=30)]] * 40
+    rule = FastRule(type="proximity_interaction", subject="knife", other="person")
+    assert first_hit(run(engine(["person", "knife"], [rule]), frames)) == pytest.approx(1.0)
 
 
 def test_proximity_needs_old_tracks():
