@@ -14,9 +14,11 @@ import sys
 from pathlib import Path
 
 import cv2
+import numpy as np
 
 ROOT = Path(__file__).resolve().parent.parent
 FPS = 30
+NOISE_SEED = 0
 EVENT = {"type": "collision", "start_sec": 136 / FPS, "end_sec": 165 / FPS}
 
 
@@ -33,11 +35,17 @@ def make_synthetic_collision(out_dir: str | Path, frames: int = 360) -> tuple[Pa
     out_dir.mkdir(parents=True, exist_ok=True)
     video = out_dir / "synthetic_collision.mp4"
     writer = None
-    for frame in _feed()(total_frames=frames):
-        if writer is None:
-            h, w = frame.shape[:2]
-            writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (w, h))
-        writer.write(frame)
+    # The feed adds random sensor noise; seed it so every run writes the same clip.
+    state = np.random.get_state()
+    np.random.seed(NOISE_SEED)
+    try:
+        for frame in _feed()(total_frames=frames):
+            if writer is None:
+                h, w = frame.shape[:2]
+                writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*"mp4v"), FPS, (w, h))
+            writer.write(frame)
+    finally:
+        np.random.set_state(state)
     writer.release()
     gt = out_dir / "synthetic_collision.json"
     gt.write_text(json.dumps({"video": video.name, "events": [EVENT]}, indent=2), encoding="utf-8")
