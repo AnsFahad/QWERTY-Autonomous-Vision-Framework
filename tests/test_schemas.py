@@ -125,6 +125,13 @@ def test_presets():
     assert fast.fast.imgsz == 480 and fast.matcher.every_k_frames == 15 and fast.semantic.sample_interval_sec == 3.0
 
 
+def test_scan_window_matches_scan_interval():
+    # Back-to-back scan windows: no gap and no overlap, so short events are sampled as densely as possible.
+    for name in ("fast", "balanced", "max"):
+        sem = apply_preset(SearchConfig(), name).semantic
+        assert sem.window_sec == sem.sample_interval_sec
+
+
 def test_preset_returns_copy():
     base = SearchConfig()
     apply_preset(base, "max")
