@@ -341,3 +341,59 @@ def test_error_text_is_never_logged(stub, exc, caplog, tmp_path):
     r = _ask(vlm)
     assert type(exc).__name__ in r.error
     assert "SECRET" not in caplog.text + (tmp_path / "calls.jsonl").read_text(encoding="utf-8")
+
+
+class PerModelStub(StubGoogle):
+    """Fails the models in `failing` with `error`; answers the others."""
+
+    def __init__(self, failing: set[str], error: Exception) -> None:
+        super().__init__()
+        self.failing, self.fail_error, self.models_called = failing, error, []
+        outer = self
+
+        class Models:
+            def generate_content(self, *, model, contents, config=None):
+                outer.models_called.append(model)
+                if model in outer.failing:
+                    raise outer.fail_error
+                return outer.reply(model)
+
+        self.models = Models()
+
+
+QUOTA = genai_errors.ClientError(429, {"error": {"code": 429, "message": "quota", "status": "RESOURCE_EXHAUSTED"}})
+
+
+@pytest.mark.parametrize("exc", [QUOTA, genai_errors.ServerError(503, {"error": {"code": 503, "status": "UNAVAILABLE"}}),
+                                 httpx.ReadTimeout("slow")])
+def test_fallback_model_answers_when_the_first_is_out_of_quota(exc, tmp_path):
+    stub = PerModelStub({MODEL}, exc)
+    log_path = tmp_path / "calls.jsonl"
+    vlm = VLMClient(VLMConfig(model=MODEL, fallback_model="gemini-3.5-flash-lite"), client=stub, call_log=log_path)
+    r = _ask(vlm)
+    assert r.value == VERDICT and r.error is None and r.model == "gemini-3.5-flash-lite"
+    assert stub.models_called == [MODEL, "gemini-3.5-flash-lite"]
+    lines = [json.loads(x) for x in log_path.read_text().splitlines()]
+    assert [x["requested_model"] for x in lines] == [MODEL, "gemini-3.5-flash-lite"] and lines[0]["error"]
+    assert _reserved(vlm) == 0
+
+
+def test_no_fallback_unless_configured_or_for_model_answers(stub):
+    two = PerModelStub({MODEL}, QUOTA)
+    r = _ask(VLMClient(VLMConfig(model=MODEL), client=two))
+    assert r.error == "api_error:RateLimitError" and two.models_called == [MODEL]
+    # A refusal or a bad answer is the model's verdict on this request, not an outage: no second model.
+    stub.text = "not json"
+    vlm = VLMClient(VLMConfig(model=MODEL, fallback_model="gemini-3.5-flash-lite"), client=stub)
+    assert _ask(vlm).error == "invalid_output" and stub.calls == 1
+    # The fallback is the same model: nothing to retry.
+    same = PerModelStub({MODEL}, QUOTA)
+    _ask(VLMClient(VLMConfig(model=MODEL, fallback_model=MODEL), client=same))
+    assert same.models_called == [MODEL]
+
+
+def test_fallback_model_comes_from_the_environment(monkeypatch):
+    monkeypatch.setenv("QWERTY_VLM_FALLBACK_MODEL", "gemini-3.5-flash-lite")
+    assert VLMConfig().fallback_model == "gemini-3.5-flash-lite"
+    monkeypatch.delenv("QWERTY_VLM_FALLBACK_MODEL")
+    assert VLMConfig().fallback_model is None

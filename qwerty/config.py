@@ -140,6 +140,8 @@ class SemanticConfig:
 class VLMConfig:
     model: str = field(default_factory=lambda: os.environ.get("QWERTY_VLM_MODEL") or DEFAULT_VLM_MODEL)
     scan_model: Optional[str] = None  # None: same as `model`
+    # Asked once when a call fails with a rate limit, a server error or a timeout (for example a used-up quota).
+    fallback_model: Optional[str] = field(default_factory=lambda: os.environ.get("QWERTY_VLM_FALLBACK_MODEL") or None)
     compiler_effort: str = "medium"
     verifier_effort: str = "low"
     scan_effort: str = "low"  # scans stay cheap in every preset
