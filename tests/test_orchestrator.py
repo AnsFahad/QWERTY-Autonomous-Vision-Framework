@@ -156,6 +156,24 @@ def test_ctrl_c_writes_partial_report(tmp_path, fake_vlm, monkeypatch):
     assert (d / "incidents.json").is_file() and made[0].closed
 
 
+class BrokenPerception(FakePerception):
+    def configure(self, width, height, fps):
+        raise RuntimeError("model failed to load")
+
+
+def test_setup_failure_releases_the_source_and_log(tmp_path, fake_vlm, monkeypatch):
+    import logging
+
+    made = []
+    monkeypatch.setattr(orch, "VideoSource", lambda video, process_fps=30.0: made.append(FakeSource(video)) or made[-1])
+    before = list(logging.getLogger("qwerty").handlers)
+    with pytest.raises(RuntimeError, match="model failed"):
+        run_search(SearchRequest(video="x.mp4", prompt="car collision"), cfg(tmp_path, local_only=True),
+                   vlm=fake_vlm, perception=BrokenPerception([]))
+    assert made[0].closed
+    assert logging.getLogger("qwerty").handlers == before
+
+
 def test_max_frames_and_progress(tmp_path, clip, fake_vlm):
     calls = []
     res = run_search(SearchRequest(video=str(clip), prompt="car collision", max_frames=40),

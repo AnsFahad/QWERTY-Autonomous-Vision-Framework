@@ -211,6 +211,82 @@ python -m pytest tests/
 
 ---
 
+## Incident search (v2)
+
+`qwerty_search` finds incidents in a recorded or live video from a plain-words prompt, a reference photo, or both. Every frame runs through a local detector, tracker and depth model; a vision-language model (VLM) is called only to read the prompt, check candidates and look for actions the local rules cannot express.
+
+```bash
+# offline: no frame leaves the machine
+python scripts/qwerty_search.py --video assets/realtime.mp4 --prompt "car collision" --camera cctv --local-only
+
+# find one vehicle or person from a photo
+python scripts/qwerty_search.py --video clip.mp4 --ref-image van.png --ref-hint "dark van"
+
+# zones in 0-1 coordinates, with VLM verification and a spend cap
+python scripts/qwerty_search.py --video rtsp://camera/stream --prompt "person enters the loading bay" --zone "loading bay=0.1,0.5;0.6,0.5;0.6,1;0.1,1" --budget-usd 1
+```
+
+### Modes
+
+| Mode | Triggered by | What decides |
+|---|---|---|
+| `fast_rule` | prompts the local rules cover: collisions, objects present or absent, missing worn items (helmets), people or objects coming close, loitering, sudden speed, zone entry, abandoned objects | geometry, depth and time on every frame |
+| `visual_match` | `--ref-image` | OpenCLIP similarity on tracked objects (`--sim-threshold`) |
+| `semantic_action` | prompts no rule covers ("someone climbs the fence") | sampled clips sent to the VLM scan lane |
+
+`--camera dashcam` (default) uses time-to-collision from the moving camera; `--camera cctv` uses a fixed-camera rule that ignores vehicles that only overlap on screen. `--tracker historical_iou` switches to the v1 C++ tracker.
+
+Candidates from every mode go to the VLM for verification unless `--local-only` is set. A candidate the VLM cannot check (no key, timeout, refusal, rate limit, budget reached) is kept and labelled `unverified_deterministic_fallback`; one it rejects is dropped into `rejected.jsonl` unless `--no-verify` is set.
+
+### Outputs
+
+Each run writes a folder under `runs/` (or `--out`):
+
+| File | Contents |
+|---|---|
+| `incidents.json`, `incidents.csv` | one record per incident: mode, type, start and end time, track IDs, confidence, verification status, VLM reason |
+| `incidents.jsonl` | the same records, appended as soon as each incident closes (useful on live streams) |
+| `snapshots/`, `montages/` | the boxed frames and contact sheets each incident was judged on |
+| `rejected.jsonl` | candidates the VLM rejected |
+| `plan.json` | how the prompt was compiled into classes, rules and scans |
+| `summary.json` | frame counts, FPS, per-stage timings (`stage_ms` p50/p95), and VLM calls and spend per lane |
+| `vlm_calls.jsonl` | one line per VLM call: lane, model, tokens, cost, latency, stop reason; never the frames or the key |
+
+`--save-video out.mp4` adds an annotated copy; `--display` shows it live.
+
+### Presets and speed
+
+Measured on an RTX 3050 Laptop GPU (4 GB) with `assets/realtime.mp4` (1080p), `--local-only`, headless:
+
+| Preset | Detector | FPS | Use |
+|---|---|---|---|
+| `fast` | YOLO-World S at 480 px | 28.5 | live streams on small GPUs |
+| `balanced` (default) | YOLO-World S at 640 px | 30.0 | general use |
+| `max` | YOLO-World L v2 at 1280 px, OpenCLIP ViT-L-14 | 10.9 | recorded files only (`--allow-slow` to force it on a live source) |
+
+Perception takes about 25 ms per frame at p50 on `balanced` and `fast`, and 83 ms on `max`.
+
+### Cost
+
+The VLM has four lanes: `compile` (read the prompt, once per run), `classify` (describe the reference photo), `verify` (check candidates) and `scan` (semantic actions). Each run has a spend cap (`--budget-usd`, default $2.00). Before every call the worst case for its tokens is reserved against the cap, so a run never goes over it. Scans may spend at most half the cap, so verification always has budget left. Scans also have their own calls-per-minute limit (18 by default), separate from the compile, classify and verify calls (12), so a busy scan never rate-limits verification. `--scan-model` can put the scan lane on a cheaper model; `eval/README.md` shows how to check that it finds as much on your clips. Actual calls and spend per lane are in `summary.json` after each run.
+
+### Privacy
+
+- `--local-only` keeps every frame on the machine; the presets and rules work the same, and incidents are reported unverified.
+- Otherwise the VLM receives the prompt, the reference photo, the snapshots and montages of candidates, and, for `semantic_action` prompts, frames sampled every few seconds (`fast` 3 s, `balanced` 2 s, `max` 1 s). The whole video is never uploaded.
+- The API key is read from the environment (`ANTHROPIC_API_KEY`, or a signed-in `ant` profile) and is never written to logs or run folders. Stream credentials in URLs are masked in errors and logs.
+- Run folders hold snapshots of the people and vehicles involved. Treat them as footage, and delete them when they are no longer needed. The Jobs API deletes uploaded videos when a job ends.
+
+### Limitations
+
+- Depth comes from a monocular model and is unreliable beyond about 50 m. The dashcam collision rule ignores pairs whose depth is saturated, so far-off collisions are not reported in that mode.
+- The detector is checked against YOLOv8n on one overpass clip (recall of its car boxes 0.96). It is not yet measured against hand-labelled ground truth, and small or partly hidden vehicles are missed more often.
+- The synthetic collision clip tests the rules and trackers, not the detector: its cars are drawings that real detectors do not see. See `eval/README.md` to score your own labelled clips.
+- Without a VLM, `semantic_action` prompts find nothing, and other incidents stay unverified, so expect more false positives.
+- The `max` preset is too slow for live sources on a 4 GB GPU.
+
+---
+
 ## Jobs API
 
 ```bash
@@ -222,9 +298,9 @@ curl http://127.0.0.1:8000/jobs/<job_id>/incidents    # once done
 curl -O http://127.0.0.1:8000/jobs/<job_id>/files/summary.json
 ```
 
-`POST /jobs` takes a `video` file or a `video_url`, plus `prompt` and/or `ref_image`, and optionally `ref_hint`, `zones` (JSON `{"name": [[x,y],[x,y],[x,y]]}`, coordinates 0-1), `preset` and `camera` (`dashcam` or `cctv`). Jobs run one at a time.
+`POST /jobs` takes a `video` file or a `video_url`, plus `prompt` and/or `ref_image`, and optionally `ref_hint`, `zones` (JSON `{"name": [[x,y],[x,y],[x,y]]}`, coordinates 0-1), `preset` and `camera` (`dashcam` or `cctv`). Jobs run one at a time. Uploaded videos must be MP4, MOV, AVI, MKV or WebM files; anything else (playlists, text) is refused.
 
-Set `QWERTY_API_TOKEN` to require `Authorization: Bearer <token>`. Video URLs are refused unless the app is created with `create_app(allow_url=True)`; enable that only for trusted callers.
+Set `QWERTY_API_TOKEN` to require `Authorization: Bearer <token>`. Without a token the API only answers requests addressed to `127.0.0.1`, `localhost` or `[::1]`, so a web page cannot reach it by pointing its own domain at your machine; add other names with `create_app(allowed_hosts=[...])`, or set a token to serve any name (for example behind a reverse proxy). At most 4 jobs wait in the queue; further submissions get `429` until one starts. Video URLs are refused unless the app is created with `create_app(allow_url=True)`; enable that only for trusted callers.
 
 ---
 

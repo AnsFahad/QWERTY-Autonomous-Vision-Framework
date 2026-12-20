@@ -161,6 +161,10 @@ class OpenVocabDetector:
         rows = np.zeros((0, 6), np.float32)
         if boxes is not None and len(boxes.conf):
             rows = np.column_stack([boxes.xyxy.cpu().numpy(), boxes.conf.cpu().numpy(), boxes.cls.cpu().numpy()])
+        elif self.synthetic_fallback:
+            dets = self._synthetic(frame)
+            if dets:
+                rows = np.array([[*d["bbox"], d["score"], d["class_id"]] for d in dets], np.float32)
         out = []
         for tid, box, score, cid in self._tracker.update(rows):
             out.append({"bbox": box, "score": score, "class_id": cid, "track_id": tid,

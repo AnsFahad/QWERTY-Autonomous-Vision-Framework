@@ -142,26 +142,35 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
     timer = StageTimer()
     candidates: list[Candidate] = []
     episodes: list[EpisodeUpdate] = []
-    built_perception = perception is None
-    if built_perception:
-        from qwerty.perception import Perception
-        perception = Perception(cfg, plan.yolo_classes)
-        if cfg.fast.tracker == "bytetrack":
-            from qwerty.tracking.stitcher import IdStitcher
-            perception.stitcher = IdStitcher()
-    fast = FastPath(cfg, plan, request.zones, perception, candidates.append, episodes.append)
-    fast.timer = timer
-    fast.configure(source.width, source.height, source.process_fps)
-    matcher = None
-    if reference is not None:
-        from qwerty.visual_matcher import VisualMatcher
-        matcher = VisualMatcher(cfg.matcher, embedder, candidates.append, episodes.append, vlm_available)
-        matcher.set_reference(reference, request.ref_hint)
-    worker = SemanticWorker(cfg, plan, active_vlm, reference=reference)
-    worker.no_vlm_error = "local_only" if local_only else "unavailable"
-    worker.start()
-    incident_log = IncidentLog(run_dir, cfg.merge_gap_sec,
-                               cfg.semantic.semantic_merge_factor * cfg.semantic.sample_interval_sec)
+    worker = None
+    try:
+        built_perception = perception is None
+        if built_perception:
+            from qwerty.perception import Perception
+            perception = Perception(cfg, plan.yolo_classes)
+            if cfg.fast.tracker == "bytetrack":
+                from qwerty.tracking.stitcher import IdStitcher
+                perception.stitcher = IdStitcher()
+        fast = FastPath(cfg, plan, request.zones, perception, candidates.append, episodes.append)
+        fast.timer = timer
+        fast.configure(source.width, source.height, source.process_fps)
+        matcher = None
+        if reference is not None:
+            from qwerty.visual_matcher import VisualMatcher
+            matcher = VisualMatcher(cfg.matcher, embedder, candidates.append, episodes.append, vlm_available)
+            matcher.set_reference(reference, request.ref_hint)
+        worker = SemanticWorker(cfg, plan, active_vlm, reference=reference)
+        worker.no_vlm_error = "local_only" if local_only else "unavailable"
+        worker.start()
+        incident_log = IncidentLog(run_dir, cfg.merge_gap_sec,
+                                   cfg.semantic.semantic_merge_factor * cfg.semantic.sample_interval_sec)
+    except BaseException:
+        if worker is not None:
+            worker.stop()
+        source.close()
+        logging.getLogger("qwerty").removeHandler(handler)
+        handler.close()
+        raise
 
     state = {"last_error": None}
     est_total = None
@@ -252,19 +261,21 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
                     cv2.destroyAllWindows()
                 except cv2.error:
                     pass
-        incidents = incident_log.finalise()
-        elapsed = max(1e-9, time.perf_counter() - wall0)
-        summary = _summary(frames, first_t, last_tf, source, timer, active_vlm, worker, plan, state, interrupted,
-                           elapsed)
-        incident_log.write_reports(summary)
-        summary.update(incidents=len(incidents), rejected=incident_log.rejected)
-        if progress is not None:
-            progress(frames, est_total)
-        if interrupted:
-            incident_log.print_report()
-        log.info("run finished: frames=%d incidents=%d interrupted=%s", frames, len(incidents), interrupted)
-        logging.getLogger("qwerty").removeHandler(handler)
-        handler.close()
+        try:
+            incidents = incident_log.finalise()
+            elapsed = max(1e-9, time.perf_counter() - wall0)
+            summary = _summary(frames, first_t, last_tf, source, timer, active_vlm, worker, plan, state, interrupted,
+                               elapsed)
+            incident_log.write_reports(summary)
+            summary.update(incidents=len(incidents), rejected=incident_log.rejected)
+            if progress is not None:
+                progress(frames, est_total)
+            if interrupted:
+                incident_log.print_report()
+            log.info("run finished: frames=%d incidents=%d interrupted=%s", frames, len(incidents), interrupted)
+        finally:
+            logging.getLogger("qwerty").removeHandler(handler)
+            handler.close()
     return SearchResult(run_dir, plan, incidents, summary)
 
 

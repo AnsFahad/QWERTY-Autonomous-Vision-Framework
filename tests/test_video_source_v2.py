@@ -154,6 +154,26 @@ def test_live_detection():
     assert VideoSource(0, capture_factory=lambda s: FakeCap(n=2)).is_live
 
 
+class UnknownLengthCap(FakeCap):
+    def get(self, prop):
+        return -1.0 if prop == cv2.CAP_PROP_FRAME_COUNT else super().get(prop)
+
+
+def test_web_link_to_a_file_is_read_as_a_file():
+    src = VideoSource("https://host/clip.mp4", process_fps=None, capture_factory=lambda s: FakeCap(n=90, fps=30.0))
+    assert not src.is_live and src.total_frames == 90
+    frames = list(src)
+    assert len(frames) == 90 and frames[45].t_sec == pytest.approx(1.5)  # media time, nothing dropped
+
+
+def test_web_link_without_a_known_length_is_live():
+    for url in ("http://cam/live.m3u8", "https://cam/stream"):
+        src = VideoSource(url, capture_factory=lambda s: UnknownLengthCap(n=2))
+        assert src.is_live and src.total_frames is None
+        src.close()
+    assert VideoSource("rtsp://cam", capture_factory=lambda s: FakeCap(n=2)).is_live  # length is ignored for RTSP
+
+
 def test_live_source_reconnects():
     opened = []
 
@@ -168,6 +188,39 @@ def test_live_source_reconnects():
     assert len(frames) == 10 and all(b.t_sec >= a.t_sec for a, b in zip(frames, frames[1:]))
     assert frames[0].wall_clock is not None and src.drops == 0
     assert len(opened) == 2 + src.reconnect_attempts
+
+
+def test_live_source_gives_up_when_reopened_streams_deliver_nothing():
+    opened = []
+
+    def hung_encoder(s):
+        opened.append(s)
+        return FakeCap(n=3 if len(opened) == 1 else 0)  # handshake works, no frames after the first open
+
+    src = VideoSource("rtsp://cam", capture_factory=hung_encoder, reconnect_backoff_sec=0)
+    done = threading.Event()
+    frames = []
+
+    def consume():
+        frames.extend(src)
+        done.set()
+
+    threading.Thread(target=consume, daemon=True).start()
+    try:
+        assert done.wait(5.0), "the run never ended"
+        assert frames and len(opened) == 1 + src.reconnect_attempts
+    finally:
+        src.close()
+
+
+def test_live_timestamps_start_when_iteration_starts():
+    src = VideoSource("rtsp://cam", capture_factory=lambda s: FakeCap(n=50, read_delay=0.01))
+    try:
+        time.sleep(0.5)  # models loading between open and the first frame
+        first = next(iter(src))
+        assert first.t_sec < 0.2
+    finally:
+        src.close()
 
 
 def test_live_grabber_drops_backlog():

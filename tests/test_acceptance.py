@@ -96,3 +96,84 @@ def test_photo_search_finds_the_van_and_nothing_else(video, tmp_path):
     [inc] = res.incidents
     assert inc.verdict.mode == "visual_match"
     assert inc.start_sec <= 2.0 <= inc.end_sec  # frame 120, where the photo was taken
+
+
+def test_yolo_world_car_recall_against_yolov8n(video, tmp_path):
+    """Detector-level car recall with the vehicle vocabulary a collision query compiles to, at the
+    tracker's input threshold; 300 processed frames, IoU >= 0.5, boxes >= 40 px tall."""
+    import torch
+    from ultralytics import YOLO
+
+    from qwerty.compiler import VEHICLES
+    from qwerty.models.open_vocab_detector import OpenVocabDetector
+
+    conf = SearchConfig().fast.track_conf
+    ref_model = YOLO("yolov8n.pt")
+    det = OpenVocabDetector("yolov8s-world.pt", VEHICLES, "cuda" if torch.cuda.is_available() else "cpu", 640,
+                            report_conf=conf, cache_dir=tmp_path)
+    preds, refs = [], []
+    for _, _, frame in _frames(video):
+        refs.append(ref_model(frame, classes=[2], conf=0.25, verbose=False)[0].boxes.xyxy.cpu().numpy().tolist())
+        preds.append([d["bbox"] for d in det.detect(frame) if d["score"] >= conf])
+    recall = detector_recall(preds, refs)
+    print(f"\nYOLO-World car recall {recall:.3f} against YOLOv8n ({len(refs)} frames, conf >= {conf})")
+    assert recall >= 0.90
+
+
+def _car_tracks(video, tmp_path, stitch):
+    cfg = SearchConfig()
+    cfg.out_dir = str(tmp_path)
+    perception = Perception(cfg, ["car", "truck", "bus", "motorcycle"])
+    if stitch:
+        perception.stitcher = IdStitcher()
+    perception.configure(1920, 1080, 29.97)
+    out = []
+    for i, t, frame in _frames(video):
+        out.append([(s["id"], s["bbox"]) for s in perception.step(TimedFrame(frame, t, i))
+                    if s["class_name"] == "car" and s["status"] == 1 and s["time_since_update"] == 0])
+    return out
+
+
+def test_id_switches_with_and_without_stitcher(video, tmp_path):
+    """ID switches, reported only: the YOLOv8n reference fragments this clip itself, so the count is not held to a
+    threshold here. The stitcher must not add switches."""
+    from ultralytics import YOLO
+
+    from scripts.evaluate import id_switches
+
+    ref_model = YOLO("yolov8n.pt")
+    refs = []
+    for _, _, frame in _frames(video):
+        boxes = ref_model.track(frame, persist=True, classes=[2], conf=0.25, verbose=False)[0].boxes
+        ids = boxes.id.int().tolist() if boxes.id is not None else []
+        refs.append(list(zip(ids, boxes.xyxy.cpu().numpy().tolist())))
+    result = {}
+    for stitch in (False, True):
+        tracks = _car_tracks(video, tmp_path, stitch)
+        n = len({tid for frame in tracks for tid, _ in frame})
+        result[stitch] = (id_switches(tracks, refs), n)
+    (without, n0), (with_, n1) = result[False], result[True]
+    print(f"\nID switches: {with_} with the stitcher ({n1} car tracks, {100 * with_ / max(n1, 1):.1f} per 100), "
+          f"{without} without ({n0} tracks)")
+    assert with_ <= without
+
+
+@pytest.mark.parametrize("tracker", ["bytetrack", "historical_iou"])
+def test_synthetic_collision_scores_perfectly(tmp_path, tracker):
+    """The synthetic clip scores perfectly on both perception paths. Its cars are flat drawings that
+    neither YOLO-World nor YOLOv8n detects, so the colour-blob fallback stands in for the detector."""
+    import json
+
+    from scripts.evaluate import evaluate, load_incidents
+    from scripts.make_eval_clips import make_synthetic_collision
+
+    clip, gt = make_synthetic_collision(tmp_path / "eval")
+    cfg = SearchConfig()
+    cfg.out_dir = str(tmp_path / "runs")
+    cfg.vlm.local_only = True
+    cfg.fast.tracker = tracker
+    cfg.base.yolo.synthetic_fallback = True
+    res = run_search(SearchRequest(video=str(clip), prompt="car collision"), cfg)
+    score = evaluate(json.loads(gt.read_text(encoding="utf-8")), load_incidents(res.run_dir))
+    print(f"\nsynthetic clip, {tracker}:", score)
+    assert score["f1"] == 1.0 and score["mean_start_error_sec"] <= 0.5

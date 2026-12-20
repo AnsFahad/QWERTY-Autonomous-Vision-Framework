@@ -224,6 +224,9 @@ def _scan_candidate(job: Job, label: str, t_idx: int, first: int, last: int, det
         frame_idx=ev.frame_idx, bbox=_frame_box(ev), detail=detail, strip=list(tiles), wall_clock=ev.wall_clock)
 
 
+NO_VLM_ERRORS = frozenset({"local_only", "unavailable"})
+
+
 def map_result(job: Job, r: VLMResult, plan: DetectionPlan, require_verification: bool) -> VerifiedResult | None:
     value = r.value if r is not None else None
     error = (r.error if r is not None else "error:missing_result") if value is None else None
@@ -262,7 +265,9 @@ def map_result(job: Job, r: VLMResult, plan: DetectionPlan, require_verification
 
 def _unverified(job: Job, error: str) -> VerifiedResult | None:
     if job.kind == "scan":
-        if job.trigger not in UNVERIFIED_SCAN_TRIGGERS:
+        # Only a run with no VLM at all reports unverified scan activity; an online scan that cannot be made
+        # (rate limit, budget, timeout, bad reply) is skipped rather than reported.
+        if job.trigger not in UNVERIFIED_SCAN_TRIGGERS or error not in NO_VLM_ERRORS:
             return None
         label = f"{job.trigger}_activity"
         n = len(job.tiles)

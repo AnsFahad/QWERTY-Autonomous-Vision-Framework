@@ -14,7 +14,8 @@ STATIC = Path(server.__file__).parent / "static"
 
 
 def client(tmp_path, token=None):
-    return TestClient(create_app(runner=lambda *a, **k: None, runs_dir=tmp_path / "runs", token=token))
+    return TestClient(create_app(runner=lambda *a, **k: None, runs_dir=tmp_path / "runs", token=token),
+                      base_url="http://127.0.0.1:8000")
 
 
 def test_index_served_with_security_headers(tmp_path):
