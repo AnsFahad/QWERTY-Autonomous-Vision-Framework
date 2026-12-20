@@ -59,11 +59,11 @@ def verdict(ok=True):
                         evidence_tile=2, first_tile=1, last_tile=4)
 
 
-def make_worker(vlm, scan=True, executor_factory=SyncExecutor, **sem):
+def make_worker(vlm, scan=True, executor_factory=SyncExecutor, recorded=False, **sem):
     cfg = SearchConfig()
     for k, v in sem.items():
         setattr(cfg.semantic, k, v)
-    return SemanticWorker(cfg, plan(scan), vlm, executor_factory=executor_factory)
+    return SemanticWorker(cfg, plan(scan), vlm, executor_factory=executor_factory, recorded=recorded)
 
 
 def feed(w, n, start=0, size=(480, 640)):
@@ -224,6 +224,73 @@ def test_scan_lane_drops_oldest(fake_vlm):
     w = make_worker(fake_vlm, heartbeat_sec=0.0, sample_interval_sec=0.1)
     feed(w, 300)  # not started: scans pile up in a lane of 4
     assert w.stats()["dropped_scans"] > 0 and len(w._scan_q) == 4
+
+
+def test_a_recorded_file_keeps_every_scan(fake_vlm):
+    w = make_worker(fake_vlm, recorded=True, heartbeat_sec=0.0, sample_interval_sec=0.1)
+    feed(w, 300)  # not started: every scan waits its turn
+    assert w.stats()["dropped_scans"] == 0 and len(w._scan_q) > w.cfg.semantic.scan_queue_size
+
+
+def test_a_recorded_file_still_has_a_queue_limit(fake_vlm):
+    w = make_worker(fake_vlm, recorded=True, heartbeat_sec=0.0, sample_interval_sec=0.1, file_scan_queue_size=5)
+    feed(w, 300)
+    assert len(w._scan_q) == 5 and w.stats()["dropped_scans"] > 0
+
+
+def _scan_waits(vlm, recorded):
+    vlm.always(verdict(False))
+    w = make_worker(vlm, recorded=recorded, heartbeat_sec=0.0)
+    w.start()
+    feed(w, 3)
+    w.drain(5.0)
+    w.stop()
+    return w, {r.wait_sec for r in vlm.requests if r.lane == "scan"}
+
+
+def test_a_recorded_file_scan_waits_for_a_call_slot(fake_vlm):
+    w, waits = _scan_waits(fake_vlm, recorded=True)
+    assert waits == {w.cfg.semantic.file_scan_wait_sec} and w.cfg.semantic.file_scan_wait_sec > 0
+
+
+def test_a_live_scan_never_waits_for_a_call_slot(fake_vlm):
+    _, waits = _scan_waits(fake_vlm, recorded=False)
+    assert waits == {0.0}
+
+
+def test_a_queued_scan_keeps_only_the_frames_it_sends(fake_vlm):
+    from qwerty.semantic_jobs import build_scan_job
+    w = make_worker(fake_vlm, heartbeat_sec=0.0, sample_interval_sec=0.1)
+    tracks = [{"id": 1, "class_name": "person", "bbox": [1.0, 2.0, 30.0, 40.0], "time_since_update": 0}]
+    full_ring = full_tracks = None
+    for i in range(int(FPS * 5)):  # the ring fills after window_sec + 1 s, so trimming matters by the end
+        queued = len(w._scan_q) + w._scan_q.dropped
+        w.observe(frame(i), tracks)
+        if len(w._scan_q) + w._scan_q.dropped > queued:
+            full_ring, full_tracks = list(w._ring), dict(w._ring_tracks)
+    assert len(full_ring) > 4
+    while len(w._scan_q) > 1:
+        w._scan_q.get_nowait()
+    spec = w._scan_q.get_nowait()  # the newest scan, queued with full_ring in the ring
+    assert 1 <= len(spec.ring) <= 4 and set(spec.tracks) == {f.frame_idx for f in spec.ring}
+    sent = build_scan_job(spec.ring, spec.tracks, w.plan, w.cfg.semantic.window_sec)
+    whole = build_scan_job(full_ring, full_tracks, w.plan, w.cfg.semantic.window_sec)
+    assert [f.frame_idx for f in sent.tiles] == [f.frame_idx for f in whole.tiles]
+    assert np.array_equal(sent.image, whole.image) and sent.text == whole.text
+
+
+def test_a_recorded_file_waits_longer_at_the_end_for_queued_scans(fake_vlm):
+    w = make_worker(fake_vlm, recorded=True, heartbeat_sec=0.0, sample_interval_sec=0.1,
+                    drain_timeout_sec=10.0, file_drain_sec_per_scan=2.0)
+    feed(w, 30)
+    n = len(w._scan_q)
+    assert n > 1 and w.drain_budget() == pytest.approx(10.0 + 2.0 * n)
+
+
+def test_a_live_source_keeps_the_fixed_end_wait(fake_vlm):
+    w = make_worker(fake_vlm, heartbeat_sec=0.0, sample_interval_sec=0.1, drain_timeout_sec=10.0)
+    feed(w, 30)
+    assert w.drain_budget() == 10.0
 
 
 def test_verify_overflow_is_unverified_immediately(fake_vlm):

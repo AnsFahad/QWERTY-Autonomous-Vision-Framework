@@ -161,7 +161,7 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
             from qwerty.visual_matcher import VisualMatcher
             matcher = VisualMatcher(cfg.matcher, embedder, candidates.append, episodes.append, vlm_available)
             matcher.set_reference(reference, request.ref_hint)
-        worker = SemanticWorker(cfg, plan, active_vlm, reference=reference)
+        worker = SemanticWorker(cfg, plan, active_vlm, reference=reference, recorded=not source.is_live)
         worker.no_vlm_error = "local_only" if local_only else "unavailable"
         worker.start()
         incident_log = IncidentLog(run_dir, cfg.merge_gap_sec,
@@ -250,7 +250,7 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
                 if matcher is not None:
                     matcher.close_all(last_tf)
             route()
-            worker.drain(LIVE_DRAIN_SEC if source.is_live else cfg.semantic.drain_timeout_sec)
+            worker.drain(LIVE_DRAIN_SEC if source.is_live else worker.drain_budget())
             route()
         finally:
             worker.stop()
