@@ -270,11 +270,24 @@ Perception takes about 25 ms per frame at p50 on `balanced` and `fast`, and 83 m
 
 The VLM has four lanes: `compile` (read the prompt, once per run), `classify` (describe the reference photo), `verify` (check candidates) and `scan` (semantic actions). Each run has a spend cap (`--budget-usd`, default $2.00). Before every call the worst case for its tokens is reserved against the cap, including a second attempt when the server falls back to another model, so a run stays within it. Scans may spend at most half the cap, so verification always has budget left. Scans also have their own calls-per-minute limit (18 by default), separate from the compile, classify and verify calls (12), so a busy scan never rate-limits verification. `--scan-model` can put the scan lane on a cheaper model; `eval/README.md` shows how to check that it finds as much on your clips. Actual calls and spend per lane are in `summary.json` after each run.
 
+### VLM provider
+
+The model id picks the provider. Ids that start with `gemini` go to the Google Gemini API (AI Studio); any other id goes to the default provider. Set the model with `--model` or `QWERTY_VLM_MODEL`, and the scan lane with `--scan-model`. The two lanes may use different providers.
+
+```bash
+# Google: put the AI Studio key in GEMINI_API_KEY (or GOOGLE_API_KEY) first
+python scripts/qwerty_search.py --video clip.mp4 --prompt "car collision" --model gemini-3.8-flash
+```
+
+Budget, rate limits and fallbacks work the same on both providers. Google calls are priced at the paid rates in `qwerty/vlm_client.py`, which are the rates after the 2026 promotion ends. Free-tier calls are counted at those rates too, so the cap errs high. An unknown model id is priced at the most expensive row. Free-tier request limits are low: calls over the limit come back rate-limited, and their candidates stay unverified.
+
+On Google's free tier, the content you send may be used to improve Google's products and may be read by human reviewers. Send only clips you are allowed to share; use a paid key or `--local-only` for real footage. In the EEA, Switzerland and the UK, Google allows only paid keys for apps that serve users.
+
 ### Privacy
 
 - `--local-only` keeps every frame on the machine; the presets and rules work the same, and incidents are reported unverified.
 - Otherwise the VLM receives the prompt, the reference photo, the snapshots and montages of candidates, and, for `semantic_action` prompts, frames sampled every few seconds (`fast` 3 s, `balanced` 2 s, `max` 1 s). The whole video is never uploaded.
-- The API key is read from the environment (`ANTHROPIC_API_KEY`, or a signed-in `ant` profile) and is never written to logs or run folders. Stream credentials in URLs are masked in errors and logs.
+- The API key is read from the environment (`ANTHROPIC_API_KEY` or a signed-in `ant` profile; `GEMINI_API_KEY` or `GOOGLE_API_KEY` for Google models) and is never written to logs or run folders. Stream credentials in URLs are masked in errors and logs.
 - Run folders hold snapshots of the people and vehicles involved. Treat them as footage, and delete them when they are no longer needed. The Jobs API deletes uploaded videos when a job ends.
 
 ### Limitations
@@ -318,7 +331,7 @@ docker run --rm --gpus all -v "$PWD/runs:/app/runs" -v "$PWD/yolov8s-world.pt:/a
 docker run --rm --gpus all -p 127.0.0.1:8000:8000 -e QWERTY_API_TOKEN -v "$PWD/runs:/app/runs" --entrypoint uvicorn qwerty:latest qwerty.api.server:app --host 0.0.0.0 --port 8000
 ```
 
-To let the container call the VLM, pass the key from your environment at run time (`-e ANTHROPIC_API_KEY`) or mount a signed-in `ant` profile directory. Never write a key into the Dockerfile or the image.
+To let the container call the VLM, pass the key from your environment at run time (`-e ANTHROPIC_API_KEY`, or `-e GEMINI_API_KEY` for Google models) or mount a signed-in `ant` profile directory. Never write a key into the Dockerfile or the image.
 
 ## Anomaly Detection Mathematics
 
