@@ -191,6 +191,32 @@ def test_overlapping_scans_of_one_event_family_merge(tmp_path):
     assert len(L2.finalise()) == 2
 
 
+def test_a_rule_and_a_scan_of_one_event_family_merge_when_they_overlap(tmp_path):
+    # A real fight run: the people-close rule and the scan reported the same moment under different names.
+    L = log(tmp_path)
+    L.add(result(mode="fast_rule", label="person_interaction", tracks=(3, 4), t=27.148, start=27.064, end=30.108,
+                 conf=0.8, severity="medium"))
+    L.add(result(mode="semantic_action", label="fight", tracks=(), t=29.399, start=28.148, end=30.025, conf=0.85,
+                 severity="medium", strip_n=4))
+    incs = L.finalise()
+    assert [(i.verdict.anomaly_type, i.start_sec, i.end_sec) for i in incs] == [("fight", 27.064, 30.108)]
+    assert incs[0].also_detected_by == ["fast_rule"] and incs[0].track_ids == [3, 4]
+
+
+def test_a_rule_and_a_scan_of_one_family_stay_apart_without_overlap(tmp_path):
+    L = log(tmp_path, gap=2.0)
+    L.add(result(mode="fast_rule", label="person_interaction", tracks=(3, 4), t=20.0, start=20.0, end=22.0))
+    L.add(result(mode="semantic_action", label="fight", tracks=(), t=23.0, start=23.0, end=25.0, strip_n=4))
+    assert len(L.finalise()) == 2  # within the merge gap, but not the same moment
+
+
+def test_a_rule_and_a_scan_of_different_families_stay_apart(tmp_path):
+    L = log(tmp_path)
+    L.add(result(mode="fast_rule", label="collision", tracks=(1, 2), t=5.0, start=4.0, end=7.0))
+    L.add(result(mode="semantic_action", label="fight", tracks=(), t=5.0, start=4.5, end=6.5, strip_n=4))
+    assert len(L.finalise()) == 2
+
+
 def test_peak_is_highest_confidence_times_severity(tmp_path):
     L = log(tmp_path)
     L.add(result(t=5.0, conf=0.9, severity="low"))
