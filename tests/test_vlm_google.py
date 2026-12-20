@@ -397,3 +397,13 @@ def test_fallback_model_comes_from_the_environment(monkeypatch):
     assert VLMConfig().fallback_model == "gemini-3.5-flash-lite"
     monkeypatch.delenv("QWERTY_VLM_FALLBACK_MODEL")
     assert VLMConfig().fallback_model is None
+
+
+def test_fallback_without_credentials_keeps_the_first_error(monkeypatch):
+    stub = PerModelStub({MODEL}, QUOTA)
+    monkeypatch.setattr(VLMClient, "_build_google", lambda self: (stub, ""))
+    monkeypatch.setattr(VLMClient, "_build_default", lambda self: (None, "unavailable:no_credentials"))
+    vlm = VLMClient(VLMConfig(model=MODEL, fallback_model="claude-sonnet-5-5"))
+    r = _ask(vlm)
+    assert r.value is None and r.error == "api_error:RateLimitError"
+    assert vlm.last_error == "api_error:RateLimitError" and vlm.available
