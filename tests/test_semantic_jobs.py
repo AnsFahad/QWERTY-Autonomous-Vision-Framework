@@ -91,14 +91,52 @@ def test_checks_only_every_sample_interval():
     assert [i for i, k in enumerate(trig) if k] == [0, 60]
 
 
-def test_interaction_trigger():
-    close = lambda i: [person(1, [100, 100, 150, 250]), person(2, [160, 100, 210, 250])]  # dist 60 / h 150
-    got = gate_run(lambda i: tf(i), seconds=5, tracks_fn=close)
-    assert [k for _, k in got] == ["interaction"] * 3
+def moving(i, box=(100, 100, 210, 250), size=(480, 640), orig_size=None):
+    """A still grey frame whose `box` (x1, y1, x2, y2, frame pixels) changes brightness every frame."""
+    f = tf(i, size=size)
+    x1, y1, x2, y2 = box
+    f.frame[y1:y2, x1:x2] = (i * 7) % 256
+    f.orig_size = orig_size
+    return f
+
+
+CLOSE_PAIR = lambda i: [person(1, [100, 100, 150, 250]), person(2, [160, 100, 210, 250])]  # dist 60 / h 150
+
+
+def test_interaction_trigger_needs_the_pair_to_move():
+    got = gate_run(moving, seconds=5, tracks_fn=CLOSE_PAIR)
+    # No thumbnail is 0.5 s old at the first check, so that one is the heartbeat.
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "interaction"), (4.0, "interaction")]
     far = lambda i: [person(1, [100, 100, 150, 250]), person(2, [400, 100, 450, 250])]
-    assert [k for _, k in gate_run(lambda i: tf(i), seconds=5, tracks_fn=far)] == ["heartbeat"]
+    assert "interaction" not in [k for _, k in gate_run(moving, seconds=5, tracks_fn=far)]
     lost = lambda i: [person(1, [100, 100, 150, 250]), person(2, [160, 100, 210, 250], tsu=3)]
-    assert [k for _, k in gate_run(lambda i: tf(i), seconds=5, tracks_fn=lost)] == ["heartbeat"]
+    assert "interaction" not in [k for _, k in gate_run(moving, seconds=5, tracks_fn=lost)]
+
+
+def test_still_close_pair_only_heartbeats():
+    got = gate_run(lambda i: tf(i), tracks_fn=CLOSE_PAIR)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (30.0, "heartbeat")]
+
+
+def test_motion_inside_a_small_track_box_triggers():
+    box = (300, 200, 340, 280)  # 40 x 80 px of a 640 x 480 frame: whole-frame motion stays far below threshold
+    one = lambda i: [person(1, list(box))]
+    got = gate_run(lambda i: moving(i, box), seconds=5, tracks_fn=one)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "motion"), (4.0, "motion")]
+
+
+def test_motion_without_a_track_there_is_ignored():
+    got = gate_run(lambda i: moving(i, (300, 200, 340, 280)), seconds=5)
+    assert [k for _, k in got] == ["heartbeat"]
+
+
+def test_track_boxes_in_source_pixels_on_a_downscaled_frame():
+    # Frame downscaled by 2; tracks still use source (1280 x 960) pixels.
+    f = lambda i: moving(i, (150, 100, 170, 140), size=(480, 640), orig_size=(1280, 960))
+    one = lambda i: [person(1, [300, 200, 340, 280])]
+    assert [k for _, k in gate_run(f, seconds=5, tracks_fn=one)] == ["heartbeat", "motion", "motion"]
+    elsewhere = lambda i: [person(1, [900, 600, 940, 680])]
+    assert [k for _, k in gate_run(f, seconds=5, tracks_fn=elsewhere)] == ["heartbeat"]
 
 
 def test_speed_trigger():
