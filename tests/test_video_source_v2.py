@@ -154,6 +154,26 @@ def test_live_detection():
     assert VideoSource(0, capture_factory=lambda s: FakeCap(n=2)).is_live
 
 
+class UnknownLengthCap(FakeCap):
+    def get(self, prop):
+        return -1.0 if prop == cv2.CAP_PROP_FRAME_COUNT else super().get(prop)
+
+
+def test_web_link_to_a_file_is_read_as_a_file():
+    src = VideoSource("https://host/clip.mp4", process_fps=None, capture_factory=lambda s: FakeCap(n=90, fps=30.0))
+    assert not src.is_live and src.total_frames == 90
+    frames = list(src)
+    assert len(frames) == 90 and frames[45].t_sec == pytest.approx(1.5)  # media time, nothing dropped
+
+
+def test_web_link_without_a_known_length_is_live():
+    for url in ("http://cam/live.m3u8", "https://cam/stream"):
+        src = VideoSource(url, capture_factory=lambda s: UnknownLengthCap(n=2))
+        assert src.is_live and src.total_frames is None
+        src.close()
+    assert VideoSource("rtsp://cam", capture_factory=lambda s: FakeCap(n=2)).is_live  # length is ignored for RTSP
+
+
 def test_live_source_reconnects():
     opened = []
 

@@ -21,7 +21,8 @@ import numpy as np
 
 log = logging.getLogger(__name__)
 
-LIVE_PREFIXES = ("rtsp://", "rtsps://", "http://", "https://")
+LIVE_PREFIXES = ("rtsp://", "rtsps://", "http://", "https://")  # may be live; see STREAM_PREFIXES
+STREAM_PREFIXES = ("rtsp://", "rtsps://")  # always live; an http(s) link is live only if its length is unknown
 DEFAULT_FPS = 30.0
 MIN_VALID_FPS = 5.0
 
@@ -53,7 +54,8 @@ class VideoSource:
                  reconnect_backoff_sec: float = 2.0,
                  capture_factory: Callable[..., cv2.VideoCapture] = cv2.VideoCapture) -> None:
         self.source = source
-        self.is_live = isinstance(source, int) or str(source).lower().startswith(LIVE_PREFIXES)
+        url = str(source).lower()
+        self.is_live = isinstance(source, int) or url.startswith(STREAM_PREFIXES)
         self.reconnect_attempts = reconnect_attempts
         self.reconnect_backoff_sec = reconnect_backoff_sec
         self._factory = capture_factory
@@ -70,6 +72,9 @@ class VideoSource:
             self._cap.release()
             raise VideoOpenError(mask_url(f"cannot read the first frame of: {source!r}"))
         self.height, self.width = frame.shape[:2]
+        if url.startswith(LIVE_PREFIXES) and not self.is_live:
+            # A link to a video file has a length and is read like a file, with media timestamps.
+            self.is_live = float(self._cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0) <= 0
 
         if self.is_live:
             self.stride = 1
