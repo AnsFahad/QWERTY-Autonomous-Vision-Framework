@@ -124,7 +124,7 @@ def test_file_without_our_metadata_is_an_error(tmp_path):
 
 @pytest.mark.slow
 def test_real_weights_fit_in_two_gigabytes():
-    w = Path(os.environ.get("QWERTY_CRASH_WEIGHTS", cm.DEFAULT_WEIGHTS))
+    w = cm.DEFAULT_WEIGHTS  # the installed model (the suite points QWERTY_CRASH_WEIGHTS elsewhere)
     if cm.crash_model_status(w) is not None or not torch.cuda.is_available():
         pytest.skip("crash model weights or CUDA not available")
     torch.cuda.reset_peak_memory_stats()
