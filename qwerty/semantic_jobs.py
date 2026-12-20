@@ -39,7 +39,9 @@ SYSTEM_PROMPT = (
     "attributes. Be conservative: when the evidence is unclear, say there is no anomaly."
 )
 INSTRUCTION = ("Judge only what is visible. Answer with tile numbers, not times. "
-               "If evidence is insufficient, set is_anomaly false.")
+               "Set is_anomaly true only when the event described under 'What to look for' itself is visible; "
+               "a near miss, a skid or swerve without contact, people standing or walking together, and play "
+               "or sport are not that event. If evidence is insufficient, set is_anomaly false.")
 
 THUMB_LONG_SIDE = 160
 MOTION_LAG_SEC = 0.5
