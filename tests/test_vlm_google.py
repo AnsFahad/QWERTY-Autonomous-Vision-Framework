@@ -142,6 +142,12 @@ def test_prices_use_the_post_promotion_rates():
     assert price_for("gemini-unknown") == max(vc.PRICES.values(), key=lambda p: p[1])
 
 
+def test_free_tier_models_have_their_own_price_rows():
+    # Unpriced models are counted at the top rate, which stopped scans early in a $1 run.
+    assert price_for("gemini-3.5-flash-lite") == (0.30, 2.50)
+    assert price_for("gemini-3.7-flash") == price_for("gemini-3.8-flash")
+
+
 def test_reservation_is_one_attempt_at_the_model_price():
     in_p, out_p = price_for(MODEL)
     expected = ((len("sysq") / 3) * in_p + 1000 * out_p) / 1e6

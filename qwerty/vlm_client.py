@@ -64,7 +64,9 @@ PRICES: dict[str, tuple[float, float]] = {
     "claude-haiku-5-5": (0.10, 0.50),
     "claude-opus-5": (5.0, 25.0),
     "gemini-3.8-flash": (1.50, 7.50),
+    "gemini-3.7-flash": (1.50, 7.50),  # retired; served by 3.8 Flash
     "gemini-3.6-flash": (1.50, 7.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
     "gemini-4-hydrogen": (1.50, 7.50),
     "gemini-4-neon": (3.0, 15.0),
     "gemini-4-carbon": (4.0, 20.0),
