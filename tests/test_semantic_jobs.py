@@ -1,5 +1,6 @@
 """Scan gating, VLM job construction and verdict mapping (no threads)."""
 
+import time
 import numpy as np
 import pytest
 
@@ -13,11 +14,12 @@ from qwerty.vlm_client import VLMResult
 
 FPS = 30.0
 INSTRUCTION = ("Judge only what is visible. Answer with tile numbers, not times. "
+               "Set is_anomaly true only when the event described under 'What to look for' itself is visible. "
                "If evidence is insufficient, set is_anomaly false.")
 
 
-def plan(labels=("fight",), scan=True):
-    return DetectionPlan(prompt="p", yolo_classes=["person"], fast_rules=[], needs_semantic_scan=scan,
+def plan(labels=("fight",), scan=True, prompt="p"):
+    return DetectionPlan(prompt=prompt, yolo_classes=["person"], fast_rules=[], needs_semantic_scan=scan,
                          vlm_rubric="People fighting in public.", event_labels=list(labels), source="keyword_fallback")
 
 
@@ -85,20 +87,77 @@ def test_motion_trigger():
     assert all(k != "motion" for t, k in got if t >= 12.0)  # steady again
 
 
+def test_motion_between_checks_triggers():
+    # Movement from 1.0 to 1.3 s; both check instants (0 s, 2 s) and 1.5 s are still.
+    got = gate_run(lambda i: tf(i, value=200 if 30 <= i < 40 else 90), seconds=3)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "motion")]
+
+
+def test_close_pair_moving_between_checks_is_an_interaction():
+    burst = lambda i: moving(i) if 33 <= i < 45 else tf(i)
+    got = gate_run(burst, seconds=3, tracks_fn=CLOSE_PAIR)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "interaction")]
+
+
+def test_track_lost_at_the_check_still_counts_for_its_window():
+    box = (300, 200, 340, 280)
+    seen = lambda i: [person(1, list(box))] if 30 <= i < 50 else []  # lost again before the 2 s check
+    got = gate_run(lambda i: moving(i, box) if 30 <= i < 50 else tf(i), seconds=3, tracks_fn=seen)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "motion")]
+
+
 def test_checks_only_every_sample_interval():
     g = ScanGate(SemanticConfig(sample_interval_sec=2.0, heartbeat_sec=0.0))
     trig = [g.due(tf(i), []) for i in range(120)]
     assert [i for i, k in enumerate(trig) if k] == [0, 60]
 
 
-def test_interaction_trigger():
-    close = lambda i: [person(1, [100, 100, 150, 250]), person(2, [160, 100, 210, 250])]  # dist 60 / h 150
-    got = gate_run(lambda i: tf(i), seconds=5, tracks_fn=close)
-    assert [k for _, k in got] == ["interaction"] * 3
+def moving(i, box=(100, 100, 210, 250), size=(480, 640), orig_size=None):
+    """A still grey frame whose `box` (x1, y1, x2, y2, frame pixels) changes brightness every frame."""
+    f = tf(i, size=size)
+    x1, y1, x2, y2 = box
+    f.frame[y1:y2, x1:x2] = (i * 7) % 256
+    f.orig_size = orig_size
+    return f
+
+
+CLOSE_PAIR = lambda i: [person(1, [100, 100, 150, 250]), person(2, [160, 100, 210, 250])]  # dist 60 / h 150
+
+
+def test_interaction_trigger_needs_the_pair_to_move():
+    got = gate_run(moving, seconds=5, tracks_fn=CLOSE_PAIR)
+    # No thumbnail is 0.5 s old at the first check, so that one is the heartbeat.
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "interaction"), (4.0, "interaction")]
     far = lambda i: [person(1, [100, 100, 150, 250]), person(2, [400, 100, 450, 250])]
-    assert [k for _, k in gate_run(lambda i: tf(i), seconds=5, tracks_fn=far)] == ["heartbeat"]
+    assert "interaction" not in [k for _, k in gate_run(moving, seconds=5, tracks_fn=far)]
     lost = lambda i: [person(1, [100, 100, 150, 250]), person(2, [160, 100, 210, 250], tsu=3)]
-    assert [k for _, k in gate_run(lambda i: tf(i), seconds=5, tracks_fn=lost)] == ["heartbeat"]
+    assert "interaction" not in [k for _, k in gate_run(moving, seconds=5, tracks_fn=lost)]
+
+
+def test_still_close_pair_only_heartbeats():
+    got = gate_run(lambda i: tf(i), tracks_fn=CLOSE_PAIR)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (30.0, "heartbeat")]
+
+
+def test_motion_inside_a_small_track_box_triggers():
+    box = (300, 200, 340, 280)  # 40 x 80 px of a 640 x 480 frame: whole-frame motion stays far below threshold
+    one = lambda i: [person(1, list(box))]
+    got = gate_run(lambda i: moving(i, box), seconds=5, tracks_fn=one)
+    assert [(round(t, 3), k) for t, k in got] == [(0.0, "heartbeat"), (2.0, "motion"), (4.0, "motion")]
+
+
+def test_motion_without_a_track_there_is_ignored():
+    got = gate_run(lambda i: moving(i, (300, 200, 340, 280)), seconds=5)
+    assert [k for _, k in got] == ["heartbeat"]
+
+
+def test_track_boxes_in_source_pixels_on_a_downscaled_frame():
+    # Frame downscaled by 2; tracks still use source (1280 x 960) pixels.
+    f = lambda i: moving(i, (150, 100, 170, 140), size=(480, 640), orig_size=(1280, 960))
+    one = lambda i: [person(1, [300, 200, 340, 280])]
+    assert [k for _, k in gate_run(f, seconds=5, tracks_fn=one)] == ["heartbeat", "motion", "motion"]
+    elsewhere = lambda i: [person(1, [900, 600, 940, 680])]
+    assert [k for _, k in gate_run(f, seconds=5, tracks_fn=elsewhere)] == ["heartbeat"]
 
 
 def test_speed_trigger():
@@ -125,6 +184,22 @@ def test_scan_job_has_four_tiles_with_timestamps():
         assert f"{n}" in job.text and f"[{int(mm):02d}:{ss:06.3f}]" in job.text
     assert "People fighting in public." in job.text and "fight" in job.text and INSTRUCTION in job.text
     assert "scan" in job.text
+
+
+def _scan_text(labels, prompt="p"):
+    return build_scan_job([tf(i, t=i / 8) for i in range(24)], None, plan(labels, prompt=prompt), 3.0).text
+
+
+def test_look_alikes_are_excluded_only_for_the_events_they_mimic():
+    crash = _scan_text(("collision",))
+    assert "a near miss" in crash and "a skid or swerve without contact" in crash and "play" not in crash
+    fight = _scan_text(("fight",))
+    assert "people standing or walking together" in fight and "play or sport" in fight and "near miss" not in fight
+    # A search for the look-alike itself is never told to answer no.
+    assert "not that event" not in _scan_text(("near_miss",), prompt="near misses between cars and cyclists")
+    assert "not that event" not in _scan_text(("group_walking",), prompt="a group of people walking together")
+    asked = _scan_text(("collision",), prompt="collisions or near misses")
+    assert "a near miss" not in asked and "a skid or swerve without contact" in asked
 
 
 def test_system_prompt_is_stable_public_safety():
@@ -237,3 +312,17 @@ def test_rejected_only_when_verified_negative():
     assert not map_result(job, result(error="unavailable"), plan(), False).rejected
     kept = map_result(job, result(verdict(is_anomaly=False)), plan(), False)
     assert not kept.rejected and not kept.verdict.is_anomaly  # --no-verify keeps the model's opinion visible
+
+
+def test_gate_stays_cheap_in_a_still_crowd():
+    # 100 still people standing close together in a 1080p view: the gate runs on the per-frame loop.
+    crowd = [person(n, [40 + 60 * (n % 10), 60 + 100 * (n // 10), 80 + 60 * (n % 10), 160 + 100 * (n // 10)])
+             for n in range(100)]  # neighbours 0.6 box heights apart: every one is in close pairs
+    frame = np.full((1080, 1920, 3), 90, np.uint8)
+    g = ScanGate(SemanticConfig())
+    worst = 0.0
+    for i in range(int(4.5 * FPS)):
+        t0 = time.perf_counter()
+        g.due(TimedFrame(frame, i / FPS, i), crowd)
+        worst = max(worst, time.perf_counter() - t0)
+    assert worst < 0.025

@@ -101,6 +101,23 @@ def test_unavailable_client_not_called(fake_vlm):
     assert p.source == "keyword_fallback" and fake_vlm.requests == []
 
 
+def test_online_fallback_keeps_scans_for_collisions(fake_vlm):
+    # The prompt call was rate-limited but the VLM is reachable: scans still back up the strict collision rule.
+    fake_vlm.queue(_fail("api_error:RateLimitError"))
+    p = compile_prompt("car collision", fake_vlm, VLMConfig())
+    assert p.source == "keyword_fallback" and p.needs_semantic_scan
+    fake_vlm.queue(RuntimeError("boom"))
+    assert compile_prompt("car crash", fake_vlm, VLMConfig()).needs_semantic_scan
+    # No VLM at all: offline scans would only report noise, so they stay off.
+    assert not compile_prompt("car crash", fake_vlm, VLMConfig(local_only=True)).needs_semantic_scan
+    fake_vlm.available = False
+    assert not compile_prompt("car crash", fake_vlm, VLMConfig()).needs_semantic_scan
+    # Other plans keep their own choice.
+    fake_vlm.available = True
+    fake_vlm.queue(_fail("api_error:RateLimitError"))
+    assert not compile_prompt("person entering zone", fake_vlm, VLMConfig(), zones=["dock"]).needs_semantic_scan
+
+
 def test_fallback_collision_matches_inflections():
     p = keyword_plan("the cars crashed")
     assert [r.type for r in p.fast_rules] == ["collision_ttc"] and p.event_labels == ["collision"]

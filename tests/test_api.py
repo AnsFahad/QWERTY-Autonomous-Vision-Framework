@@ -100,7 +100,7 @@ def test_job_lifecycle(tmp_path):
                    files={**VIDEO, "ref_image": ("p.png", b"png-bytes", "image/png")})
         assert r.status_code == 202
         job_id = r.json()["job_id"]
-        assert wait(client, job_id) == {"status": "done", "progress": {"frames": 10}, "error": None}
+        assert wait(client, job_id) == {"status": "done", "progress": {"frames": 10}, "error": None, "warnings": []}
         [inc] = client.get(f"/jobs/{job_id}/incidents").json()
         assert inc["verdict"]["anomaly_type"] == "collision" and inc["track_ids"] == [1, 2]
     req, cfg = runner.requests[0], runner.configs[0]
@@ -417,3 +417,17 @@ def test_reference_photo_has_its_own_size_limit(tmp_path, monkeypatch):
         r = submit(client, files={**VIDEO, "ref_image": big})
         assert r.status_code == 413 and "1 MB" in r.json()["detail"]
     assert not list((tmp_path / "runs" / "uploads").glob("*/*"))
+
+
+def test_job_status_carries_run_warnings(tmp_path):
+    class Degraded(Runner):
+        def __call__(self, request, cfg, progress=None):
+            res = super().__call__(request, cfg, progress)
+            res.summary.update(plan_source="keyword_fallback", plan_source_reason="api_error:RateLimitError",
+                               scans=4, failed_scans=4, dropped_scans=0, vlm_last_error="api_error:RateLimitError")
+            return res
+    with make_client(tmp_path, Degraded()) as client:
+        body = wait(client, submit(client).json()["job_id"])
+    assert body["status"] == "done"
+    assert body["warnings"][0].startswith("The VLM could not read the prompt (api_error:RateLimitError)")
+    assert "4 of 4 scans got no answer, so part of the video was not checked." in body["warnings"]

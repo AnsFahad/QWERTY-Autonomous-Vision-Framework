@@ -154,7 +154,7 @@ class OpenVocabDetector:
         if self.model is None:
             return self._synthetic(frame)
         results = self.model.predict(frame, imgsz=self.imgsz, conf=self.report_conf, half=self.half,
-                                     device=self.device, verbose=False)
+                                     agnostic_nms=True, device=self.device, verbose=False)
         dets = self._boxes_to_dicts(results[0].boxes if results else None)
         if not dets and self.synthetic_fallback:
             dets = self._synthetic(frame)
@@ -165,7 +165,7 @@ class OpenVocabDetector:
         if self.model is None or self._tracker is None:
             raise RuntimeError("tracking needs the detector model; use detect() with the historical IoU tracker")
         results = self.model.predict(frame, imgsz=self.imgsz, conf=self.track_conf, half=self.half,
-                                     device=self.device, verbose=False)
+                                     agnostic_nms=True, device=self.device, verbose=False)
         boxes = results[0].boxes if results else None
         rows = np.zeros((0, 6), np.float32)
         if boxes is not None and len(boxes.conf):

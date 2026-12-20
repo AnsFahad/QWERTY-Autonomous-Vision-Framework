@@ -41,7 +41,7 @@ from starlette.datastructures import Headers, MutableHeaders
 
 from qwerty.compiler import MissingZoneError, keyword_plan
 from qwerty.config import SearchConfig, apply_preset
-from qwerty.orchestrator import SearchRequest, run_search
+from qwerty.orchestrator import SearchRequest, run_search, run_warnings
 from qwerty.video_source import mask_url
 
 __all__ = ["app", "create_app"]
@@ -254,7 +254,8 @@ class _Jobs:
             try:
                 result = self.runner(request, cfg, progress=lambda frames, total: self._progress(job_id, frames))
                 outcome = {"status": "done", "run_dir": str(Path(result.run_dir).resolve()),
-                           "incidents": [i.model_dump(mode="json") for i in result.incidents]}
+                           "incidents": [i.model_dump(mode="json") for i in result.incidents],
+                           "warnings": run_warnings(result.summary or {}, result.incidents)}
             except MissingZoneError as exc:
                 message = f"the prompt needs a zone ('{exc.zone}'); {ZONE_FORMAT}"
                 log.error("job %s failed: %s", job_id, message)
@@ -456,7 +457,7 @@ def create_app(runner: Callable = run_search, cfg_factory: Callable[[], SearchCo
     @api.get("/jobs/{job_id}")
     def job_status(job_id: str) -> dict:
         record = job_or_404(job_id)
-        return {k: record[k] for k in ("status", "progress", "error")}
+        return {**{k: record[k] for k in ("status", "progress", "error")}, "warnings": record.get("warnings", [])}
 
     @api.get("/jobs/{job_id}/incidents")
     def job_incidents(job_id: str) -> list[dict]:

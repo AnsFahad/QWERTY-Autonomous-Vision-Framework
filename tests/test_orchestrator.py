@@ -362,3 +362,37 @@ def test_clip_vram_check_leaves_room_for_the_detector():
     assert orch._clip_cpu_threshold_gb(base, detector_pending=False) == base.matcher.cpu_below_free_vram_gb
     assert orch._clip_cpu_threshold_gb(base, detector_pending=True) == pytest.approx(1.5 + 0.25)
     assert orch._clip_cpu_threshold_gb(apply_preset(base, "max"), detector_pending=True) == pytest.approx(1.5 + 0.5)
+
+
+def _inc(status, reasoning="r"):
+    from qwerty.schemas import Incident, IncidentVerdict
+    v = IncidentVerdict(is_anomaly=True, mode="fast_rule", anomaly_type="fight", severity="medium", confidence=0.5,
+                        reasoning=reasoning, evidence_timestamp="00:01.000", verification_status=status)
+    return Incident(incident_id=1, verdict=v, track_ids=[], start_sec=1.0, peak_sec=1.0, end_sec=2.0,
+                    start_timestamp="00:01.000", peak_timestamp="00:01.000", end_timestamp="00:02.000")
+
+
+def test_run_warnings_name_every_silent_degradation():
+    assert orch.run_warnings({}) == []
+    ok = {"plan_source": "llm", "plan_source_reason": "", "scans": 6, "failed_scans": 0, "dropped_scans": 0,
+          "vlm_last_error": None}
+    assert orch.run_warnings(ok, [_inc("vlm_verified")]) == []
+    # Asked for no VLM: nothing degraded.
+    offline = ok | {"plan_source": "keyword_fallback", "plan_source_reason": "local_only", "vlm_last_error": "local_only"}
+    assert orch.run_warnings(offline, [_inc("unverified_deterministic_fallback")]) == []
+    # A photo search uses the keyword plan on purpose (no reason): nothing degraded.
+    assert orch.run_warnings(ok | {"plan_source": "keyword_fallback"}) == []
+    bad = ok | {"plan_source": "keyword_fallback", "plan_source_reason": "api_error:RateLimitError",
+                "failed_scans": 2, "dropped_scans": 1, "vlm_last_error": "timeout"}
+    unverified = lambda err: _inc("unverified_deterministic_fallback", f"not verified: {err}")
+    w = orch.run_warnings(bad, [unverified("api_error:RateLimitError"), _inc("vlm_verified")])
+    assert w == ["The VLM could not read the prompt (api_error:RateLimitError), so a simpler keyword plan was used.",
+                 "3 of 6 scans got no answer, so part of the video was not checked.",
+                 "1 incident could not be checked by the VLM (api_error:RateLimitError)."]
+    two = orch.run_warnings(ok, [unverified("budget")] * 2)
+    assert two == ["2 incidents could not be checked by the VLM (budget)."]
+    # Each incident names its own reason, not the run's last error; a healthy but busy VLM is reported too.
+    mixed = orch.run_warnings(ok | {"vlm_last_error": "timeout"},
+                              [unverified("verify_queue_full"), unverified("drain_timeout"), unverified("not_requested")])
+    assert mixed == ["1 incident could not be checked by the VLM (the VLM was too busy).",
+                     "1 incident could not be checked by the VLM (the run ended before the VLM answered)."]

@@ -39,10 +39,21 @@ SYSTEM_PROMPT = (
     "attributes. Be conservative: when the evidence is unclear, say there is no anomaly."
 )
 INSTRUCTION = ("Judge only what is visible. Answer with tile numbers, not times. "
+               "Set is_anomaly true only when the event described under 'What to look for' itself is visible. "
                "If evidence is insufficient, set is_anomaly false.")
+# Scenes that look like an event without being it, by event: (label words, [(look-alike, prompt words that ask
+# for the look-alike itself)]). A look-alike the prompt asks for is never excluded.
+LOOK_ALIKES = (
+    (("collision", "crash", "accident", "impact"),
+     [("a near miss", ("near miss",)), ("a skid or swerve without contact", ("skid", "swerve"))]),
+    (("fight", "assault", "attack", "violence", "brawl", "altercation"),
+     [("people standing or walking together", ("walking", "standing", "together", "group")),
+      ("play or sport", ("play", "sport", "game"))]),
+)
 
 THUMB_LONG_SIDE = 160
 MOTION_LAG_SEC = 0.5
+THUMB_STEP_SEC = 0.1  # thumbnails kept for the motion check, at most this often
 INTERACTION_RATIO = 1.0
 SPEED_TRIGGER = 2.5  # box heights per second
 UNVERIFIED_SCAN_TRIGGERS = ("interaction", "speed")
@@ -56,48 +67,88 @@ class ScanGate:
         self.cfg = cfg
         self._next_check: float | None = None
         self._last_scan: float | None = None
-        self._thumbs: deque[tuple[float, np.ndarray]] = deque()
+        self._last_check: float | None = None
+        # Latest box of each live track, and union box of each close person pair, since the last check.
+        self._boxes: dict = {}
+        self._pairs: dict = {}
+        self._thumbs: deque[tuple[float, np.ndarray, float]] = deque()  # (t, thumbnail, thumb px per source px)
 
     def due(self, tf: TimedFrame, tracks: list[dict]) -> str | None:
         t = float(tf.t_sec)
         if self._next_check is None:
             self._next_check = t
-        # Thumbnails are only needed shortly before a check.
-        if tf.frame is not None and t >= self._next_check - MOTION_LAG_SEC - 0.1 - _EPS:
-            self._thumbs.append((t, _thumb(tf.frame)))
-            while self._thumbs and self._thumbs[0][0] < t - MOTION_LAG_SEC - 0.5:
-                self._thumbs.popleft()
-        if t < self._next_check - _EPS:
+        at_check = t >= self._next_check - _EPS
+        if tf.frame is not None and (at_check or not self._thumbs or t - self._thumbs[-1][0] >= THUMB_STEP_SEC - _EPS):
+            # The whole window since the last check counts: a pause at the check instant must not hide it.
+            src_w = tf.orig_size[0] if tf.orig_size else tf.frame.shape[1]
+            thumb = _thumb(tf.frame)
+            self._thumbs.append((t, thumb, thumb.shape[1] / float(src_w)))
+        live = [tr for tr in tracks if tr.get("time_since_update", 0) == 0]
+        for n, tr in enumerate(live):
+            self._boxes[tr.get("id", -1 - n)] = list(tr["bbox"])
+        self._pairs.update(_close_pairs(live))
+        if not at_check:
             return None
+        start = self._last_check if self._last_check is not None else t - MOTION_LAG_SEC
+        self._last_check = t
         self._next_check = t + self.cfg.sample_interval_sec
-        trigger = self._trigger(t, tracks)
+        trigger = self._trigger(t, start, tracks)
+        self._boxes, self._pairs = {}, {}
+        while self._thumbs and self._thumbs[0][0] < t - MOTION_LAG_SEC - 0.3:
+            self._thumbs.popleft()
         if trigger is not None:
             self._last_scan = t
         return trigger
 
-    def _trigger(self, t: float, tracks: list[dict]) -> str | None:
-        if _interaction(tracks):
+    def _trigger(self, t: float, start: float, tracks: list[dict]) -> str | None:
+        live = [tr for tr in tracks if tr.get("time_since_update", 0) == 0]
+        diffs = self._diffs(t, start)
+        thr = self.cfg.motion_threshold
+        if diffs is not None and any(_region_motion(diffs, box) > thr for box in self._pairs.values()):
             return "interaction"
-        if any((s := normalized_speed(tr)) is not None and s > SPEED_TRIGGER for tr in tracks
-               if tr.get("time_since_update", 0) == 0):
+        if any((s := normalized_speed(tr)) is not None and s > SPEED_TRIGGER for tr in live):
             return "speed"
-        if self._motion(t):
+        if diffs is not None and (float(diffs[0].mean(axis=(1, 2)).max()) > thr
+                                  or any(_region_motion(diffs, box) > thr for box in self._boxes.values())):
             return "motion"
         if self._last_scan is None or t - self._last_scan >= self.cfg.heartbeat_sec - _EPS:
             return "heartbeat"
         return None
 
-    def _motion(self, t: float) -> bool:
-        if len(self._thumbs) < 2 or self._thumbs[-1][0] < t - _EPS:
-            return False
-        now = self._thumbs[-1][1]
-        older = [(ts, th) for ts, th in self._thumbs if ts <= t - MOTION_LAG_SEC + _EPS]
-        if not older or older[-1][0] < t - MOTION_LAG_SEC - 0.25:
-            return False
-        prev = older[-1][1]
-        if prev.shape != now.shape:
-            return False
-        return float(np.mean(cv2.absdiff(now, prev))) > self.cfg.motion_threshold
+    def _diffs(self, t: float, start: float) -> tuple[np.ndarray, float] | None:
+        """Abs diffs (stacked, N x h x w) of each thumbnail in (start, t] vs the one MOTION_LAG_SEC earlier,
+        with the thumbnail scale; None when there is no pair.
+
+        Both thumbnails of a pair lie at or after `start`, so a change already seen by the last check
+        is not counted again."""
+        thumbs = [x for x in self._thumbs if start - _EPS <= x[0] <= t + _EPS]
+        out = []
+        scale = None
+        j = 0
+        for ts, now, sc in thumbs:
+            while j + 1 < len(thumbs) and thumbs[j + 1][0] <= ts - MOTION_LAG_SEC + _EPS:
+                j += 1
+            pt, prev, _ = thumbs[j]
+            if pt > ts - MOTION_LAG_SEC + _EPS or pt < ts - MOTION_LAG_SEC - 0.25 or prev.shape != now.shape:
+                continue
+            if out and now.shape != out[0].shape:
+                continue
+            out.append(cv2.absdiff(now, prev))
+            scale = sc
+        return (np.stack(out), scale) if out else None
+
+
+def _region_motion(diffs: tuple[np.ndarray, float], box) -> float:
+    """Largest mean abs diff inside `box` (source pixels) over the stacked diffs; 0 when the box covers
+    less than 2 x 2 thumbnail pixels."""
+    stack, s = diffs
+    h, w = stack.shape[-2:]
+    x1, y1 = max(0, int(box[0] * s)), max(0, int(box[1] * s))
+    x2, y2 = min(w, int(np.ceil(box[2] * s))), min(h, int(np.ceil(box[3] * s)))
+    if x2 - x1 < 2 or y2 - y1 < 2:
+        return 0.0
+    region = stack[..., y1:y2, x1:x2]
+    return float(region.reshape(region.shape[0], -1).mean(axis=1).max()) if stack.ndim == 3 else float(region.mean())
 
 
 def _thumb(frame: np.ndarray) -> np.ndarray:
@@ -107,17 +158,23 @@ def _thumb(frame: np.ndarray) -> np.ndarray:
     return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY) if small.ndim == 3 else small
 
 
-def _interaction(tracks: list[dict]) -> bool:
-    people = [tr for tr in tracks if tr.get("class_name") == "person" and tr.get("time_since_update", 0) == 0]
-    for i in range(len(people)):
-        a = people[i]["bbox"]
-        for b in (p["bbox"] for p in people[i + 1:]):
-            ca = ((a[0] + a[2]) / 2, (a[1] + a[3]) / 2)
-            cb = ((b[0] + b[2]) / 2, (b[1] + b[3]) / 2)
-            mean_h = ((a[3] - a[1]) + (b[3] - b[1])) / 2
-            if mean_h > 0 and np.hypot(ca[0] - cb[0], ca[1] - cb[1]) / mean_h < INTERACTION_RATIO:
-                return True
-    return False
+def _close_pairs(live: list[dict]) -> dict:
+    """Union boxes of `person` pairs whose centre distance is under INTERACTION_RATIO mean box heights,
+    keyed by the pair's track ids."""
+    people = [(tr.get("id", -1 - n), tr["bbox"]) for n, tr in enumerate(live) if tr.get("class_name") == "person"]
+    if len(people) < 2:
+        return {}
+    ids = [i for i, _ in people]
+    b = np.asarray([box for _, box in people], dtype=np.float64)
+    cx, cy, hgt = (b[:, 0] + b[:, 2]) / 2, (b[:, 1] + b[:, 3]) / 2, b[:, 3] - b[:, 1]
+    dist = np.hypot(cx[:, None] - cx[None, :], cy[:, None] - cy[None, :])
+    mean_h = (hgt[:, None] + hgt[None, :]) / 2
+    close = np.triu((mean_h > 0) & (dist < INTERACTION_RATIO * mean_h), k=1)
+    out = {}
+    for i, j in zip(*np.nonzero(close)):
+        a, c = b[i], b[j]
+        out[tuple(sorted((ids[i], ids[j])))] = [min(a[0], c[0]), min(a[1], c[1]), max(a[2], c[2]), max(a[3], c[3])]
+    return out
 
 
 # ---------------------------------------------------------------- jobs
@@ -151,11 +208,24 @@ def _text(kind: str, plan: DetectionPlan, tiles: Sequence[TimedFrame], extra: st
         f"What to look for: {plan.vlm_rubric}",
         f"Event labels: {', '.join(plan.event_labels)}.",
         extra,
+        _look_alikes(plan),
         "Tiles:",
         *(f"  tile {n}: {format_ts(t.t_sec)}" for n, t in enumerate(tiles, 1)),
         INSTRUCTION,
     ]
     return "\n".join(line for line in lines if line)
+
+
+def _look_alikes(plan: DetectionPlan) -> str:
+    labels = " ".join(plan.event_labels).lower()
+    prompt = (plan.prompt or "").lower()
+    items = []
+    for words, alikes in LOOK_ALIKES:
+        if any(w in labels for w in words):
+            items += [text for text, asked in alikes if not any(w in prompt for w in asked) and text not in items]
+    if not items:
+        return ""
+    return f"Looks similar but is not that event: {'; '.join(items)}."
 
 
 def build_scan_job(ring: list[TimedFrame], tracks_by_frame: Mapping[int, list[dict]] | None,

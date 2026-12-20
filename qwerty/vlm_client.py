@@ -71,6 +71,12 @@ PRICES: dict[str, tuple[float, float]] = {
 }
 FALLBACK_MODELS: frozenset[str] = frozenset({"claude-opus-5-5", "claude-sonnet-5-5"})
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+# Errors that say the model is unavailable right now, so a configured fallback model is asked once.
+# Errors that say the model is out of quota or down right now (both SDKs' class names), not that the
+# request is wrong: only these are worth asking the fallback model.
+RETRY_ON_FALLBACK = frozenset({"timeout"} | {f"api_error:{name}" for name in (
+    "RateLimitError", "ServerError", "InternalServerError", "OverloadedError", "ServiceUnavailableError",
+    "GatewayTimeoutError", "DeadlineExceededError", "APIConnectionError")})
 
 IMAGE_TOKEN_ESTIMATE = 1600
 JPEG_QUALITY = 90
@@ -198,6 +204,21 @@ class VLMClient:
     def ask(self, system: str, text: str, images: list[np.ndarray], schema: type[T], effort: str,
             timeout_sec: float, lane: Lane, wait_sec: float = 0.0) -> VLMResult[T]:
         model = self._model_for(lane)
+        result = self._ask_model(model, system, text, images, schema, effort, timeout_sec, lane, wait_sec)
+        fallback = self.cfg.fallback_model
+        if result.value is None and fallback and fallback != model and result.error in RETRY_ON_FALLBACK:
+            # An outage or a used-up quota on one model, not a verdict on the request: ask the other model once.
+            log.warning("VLM %s failed (%s); asking %s", model, result.error, fallback)
+            second = self._ask_model(fallback, system, text, images, schema, effort, timeout_sec, lane, wait_sec)
+            if second.value is None and (second.error or "").startswith(("unavailable", "local_only", "budget")):
+                # The fallback could not even be asked (no credentials, budget): the first error is the real one.
+                self.last_error = result.error
+                return result
+            result = second
+        return result
+
+    def _ask_model(self, model: str, system: str, text: str, images: list[np.ndarray], schema: type[T],
+                   effort: str, timeout_sec: float, lane: Lane, wait_sec: float) -> VLMResult[T]:
         if self.cfg.local_only:
             return self._fail("local_only", model)
         provider = provider_for(model)
@@ -205,7 +226,7 @@ class VLMClient:
         if client is None:
             return self._fail(self._unavailable.get(provider, "unavailable"), model)
 
-        reserve = self.reservation_usd(system, text, len(images), lane)
+        reserve = self.reservation_usd(system, text, len(images), lane, model)
         if not self._reserve(lane, reserve):
             return self._fail("budget", model)
         if not self._acquire_slot(lane, wait_sec):
@@ -251,9 +272,9 @@ class VLMClient:
         self._write_log(lane, model, result, category)
         return result
 
-    def reservation_usd(self, system: str, text: str, n_images: int, lane: Lane) -> float:
+    def reservation_usd(self, system: str, text: str, n_images: int, lane: Lane, model: str | None = None) -> float:
         """Worst-case cost of one call, reserved before it is sent."""
-        model = self._model_for(lane)
+        model = model or self._model_for(lane)
         in_price, out_price = price_for(model)
         attempts = 1
         if model in FALLBACK_MODELS:

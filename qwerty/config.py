@@ -123,7 +123,7 @@ class MatcherConfig:
 @dataclass
 class SemanticConfig:
     sample_interval_sec: float = 2.0
-    window_sec: float = 3.0
+    window_sec: float = 2.0  # equal to sample_interval_sec: back-to-back scan windows
     motion_threshold: float = 6.0
     heartbeat_sec: float = 30.0
     scan_queue_size: int = 4
@@ -140,6 +140,8 @@ class SemanticConfig:
 class VLMConfig:
     model: str = field(default_factory=lambda: os.environ.get("QWERTY_VLM_MODEL") or DEFAULT_VLM_MODEL)
     scan_model: Optional[str] = None  # None: same as `model`
+    # Asked once when a call fails with a rate limit, a server error or a timeout (for example a used-up quota).
+    fallback_model: Optional[str] = field(default_factory=lambda: os.environ.get("QWERTY_VLM_FALLBACK_MODEL") or None)
     compiler_effort: str = "medium"
     verifier_effort: str = "low"
     scan_effort: str = "low"  # scans stay cheap in every preset
@@ -178,6 +180,7 @@ def apply_preset(cfg: SearchConfig, name: Literal["fast", "balanced", "max"]) ->
         out.fast.imgsz = 480
         out.matcher.every_k_frames = 15
         out.semantic.sample_interval_sec = 3.0
+        out.semantic.window_sec = 3.0
         return out
     if name == "max":
         out.fast.detector_weights = "yolov8l-worldv2.pt"
@@ -186,6 +189,7 @@ def apply_preset(cfg: SearchConfig, name: Literal["fast", "balanced", "max"]) ->
         out.fast.vram_gb = 0.5  # measured 0.40 GB at 1280 px, fp16
         out.matcher.every_k_frames = 5
         out.semantic.sample_interval_sec = 1.0
+        out.semantic.window_sec = 1.0
         out.matcher.clip_model = "ViT-L-14"
         out.matcher.clip_pretrained = "laion2b_s32b_b82k"
         out.vlm.verifier_effort = "high"

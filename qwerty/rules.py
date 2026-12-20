@@ -19,7 +19,10 @@ from qwerty.collision.collision_detector import CarCollisionDetector
 from qwerty.schemas import DetectionPlan, FastRule
 from qwerty.tracking.tracker import compute_box_iou
 
-VEHICLE_NAMES = ("car", "truck", "bus", "motorcycle", "bicycle")
+CORE_VEHICLE_NAMES = ("car", "truck", "bus", "motorcycle", "bicycle")  # what the detector finds most reliably
+# Detector classes that count as vehicles; compiled plans often name synonyms such as "suv" or "vehicle".
+VEHICLE_NAMES = CORE_VEHICLE_NAMES + ("vehicle", "suv", "van", "pickup truck", "pickup", "sedan", "taxi", "jeep",
+                                      "minivan", "lorry", "motorbike", "scooter")
 EPS = 1e-6
 
 DEFAULT_THRESHOLD = {"missing_attribute": 0.2, "proximity_interaction": 0.6, "rapid_velocity_spike": 2.5}
@@ -42,6 +45,10 @@ HEAD_TOP_FRACTION = {"dashcam": 0.30, "cctv": 0.50}
 PROXIMITY_MIN_AGE_SEC = 0.5
 PROXIMITY_MAX_PAIRS = 3
 PROXIMITY_CROWD = 6
+# Two people must show some movement to count as interacting: on real clips, still people measured 0.00
+# box heights of movement per second, walking 0.36-0.61, fighting 0.26-0.44.
+PROXIMITY_MOTION_WINDOW_SEC = 1.0
+PROXIMITY_MIN_MOTION = 0.05  # box heights (centre shift or height change) over the window
 
 ABANDON_LOOKBACK_SEC = 3.0
 ABANDON_LOOKBACK_SLACK_SEC = 0.25
@@ -89,6 +96,20 @@ def _union(boxes: list[list[float]]) -> list[float]:
 
 def _window(history: list[tuple[float, list[float]]], t_end: float, length: float) -> list[tuple[float, list[float]]]:
     return [e for e in history if t_end - length - EPS <= e[0] <= t_end + EPS]
+
+
+def _moved(track: dict) -> bool:
+    """True when the box moved or changed height by PROXIMITY_MIN_MOTION within the last second."""
+    hist = track.get("box_history") or []
+    if len(hist) < 2:
+        return False
+    win = _window(hist, hist[-1][0], PROXIMITY_MOTION_WINDOW_SEC)
+    h = median(_h(b) for _, b in win)
+    if h <= 0:
+        return False
+    first = win[0][1]
+    return any(_dist(_centre(first), _centre(b)) / h >= PROXIMITY_MIN_MOTION
+               or abs(_h(b) - _h(first)) / h >= PROXIMITY_MIN_MOTION for _, b in win[1:])
 
 
 def normalized_speed(track: dict, window_sec: float = 0.5) -> float | None:
@@ -300,6 +321,8 @@ class RuleEngine:
                 if a["id"] == b["id"] or (others is subs and a["id"] > b["id"]):
                     continue
                 d = _dist(_centre(a["bbox"]), _centre(b["bbox"])) / ((_h(a["bbox"]) + _h(b["bbox"])) * 0.5)
+                if a["class_name"] == b["class_name"] == "person" and not (_moved(a) or _moved(b)):
+                    continue  # people standing still together are not interacting
                 if d < thr:
                     pairs.append((d, a, b))
         if not pairs:

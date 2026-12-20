@@ -294,3 +294,22 @@ def test_fallback_models_reserve_a_declined_attempt_too():
     in_p, out_p = price_for("claude-haiku-5-5")
     assert VLMClient(plain).reservation_usd("sys", "q", 0, "verify") == pytest.approx(
         ((len("sysq") / 3) * in_p + 1000 * out_p) / 1e6)
+
+
+@pytest.mark.parametrize("cls,status", [("OverloadedError", 529), ("InternalServerError", 500),
+                                        ("ServiceUnavailableError", 503), ("RateLimitError", 429)])
+def test_fallback_on_default_provider_outage(stub_sdk, cls, status):
+    create = stub_sdk.beta.messages.create
+    seen = []
+
+    def per_model(**kw):
+        seen.append(kw["model"])
+        if kw["model"] == "claude-opus-5-5":
+            raise getattr(anthropic, cls)("down", response=SimpleNamespace(request=None, status_code=status,
+                                                                           headers={}), body=None)
+        return create(**kw)
+
+    stub_sdk.beta.messages.create = per_model
+    vlm = VLMClient(VLMConfig(model="claude-opus-5-5", fallback_model="claude-sonnet-5-5"), client=stub_sdk)
+    r = _ask(vlm)
+    assert r.value == VERDICT and seen == ["claude-opus-5-5", "claude-sonnet-5-5"]

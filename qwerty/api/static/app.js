@@ -11,6 +11,7 @@ const ticks = document.getElementById("ticks");
 const table = document.getElementById("incidents");
 const rows = table.querySelector("tbody");
 const tokenInput = document.getElementById("token");
+const warningList = document.getElementById("warnings");
 
 const FIELDS = ["prompt", "camera", "preset", "ref_hint", "zones"];
 const POLL_MS = 1000;
@@ -65,6 +66,8 @@ function clearResults() {
   blobUrls = [];
   errorBox.hidden = true;
   errorBox.textContent = "";
+  warningList.hidden = true;
+  warningList.replaceChildren();
   table.hidden = true;
   ruler.hidden = true;
   rows.replaceChildren();
@@ -144,11 +147,20 @@ async function showResults(jobId, id) {
   rows.append(...incidents.map((incident) => incidentRow(jobId, incident, id)));
 }
 
+// Anything that made the search weaker than asked (no VLM answer, a fallback plan), so it is never silent.
+function showWarnings(warnings) {
+  warningList.replaceChildren(...warnings.map((text) => element("li", text)));
+  warningList.hidden = warnings.length === 0;
+}
+
 async function follow(jobId, id) {
   while (id === search) {
     const job = await (await request(`/jobs/${jobId}`)).json();
     if (id !== search) return;
-    if (job.status === "done") return showResults(jobId, id);
+    if (job.status === "done") {
+      showWarnings(job.warnings || []);
+      return showResults(jobId, id);
+    }
     if (job.status === "failed") {
       statusLine.textContent = "Search failed";
       throw new Error(job.error || "The search stopped without a reason.");

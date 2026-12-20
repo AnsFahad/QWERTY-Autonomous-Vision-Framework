@@ -11,7 +11,7 @@ import re
 from typing import Sequence
 
 from qwerty.config import VLMConfig
-from qwerty.rules import VEHICLE_NAMES
+from qwerty.rules import CORE_VEHICLE_NAMES
 from qwerty.schemas import CompiledPlan, DetectionPlan, FastRule
 
 log = logging.getLogger(__name__)
@@ -212,9 +212,13 @@ def _request_text(prompt: str, zones: Sequence[str]) -> str:
     return f"Search request: {prompt}\nAvailable zone names: {zone_line}"
 
 
-def _fallback(prompt: str, zones: Sequence[str], reason: str) -> DetectionPlan:
+def _fallback(prompt: str, zones: Sequence[str], reason: str, online: bool = False) -> DetectionPlan:
+    """`online`: the VLM is reachable though the prompt call failed, so scans can still back up a strict rule."""
     plan = keyword_plan(prompt, zones)
-    return plan.model_copy(update={"source_reason": reason})
+    update = {"source_reason": reason}
+    if online and any(r.type == "collision_ttc" for r in plan.fast_rules):
+        update["needs_semantic_scan"] = True  # as a compiled collision plan does
+    return plan.model_copy(update=update)
 
 
 def _post_validate(plan: DetectionPlan, zones: Sequence[str]) -> DetectionPlan:
@@ -260,7 +264,7 @@ def _post_validate(plan: DetectionPlan, zones: Sequence[str]) -> DetectionPlan:
             rules.append(r if r.label else r.model_copy(update={"label": default_label}))
 
     # The collision rule only works on the detector's vehicle classes; a plan naming "vehicle" gets them.
-    if any(r.type == "collision_ttc" for r in rules) and not set(classes) & set(VEHICLE_NAMES):
+    if any(r.type == "collision_ttc" for r in rules) and not set(classes) & set(CORE_VEHICLE_NAMES):
         room = max(0, MAX_CLASSES - len(classes))
         classes.extend(VEHICLES[:room])
         if room == 0:
@@ -286,7 +290,7 @@ def compile_prompt(prompt: str, vlm, cfg: VLMConfig, zones: Sequence[str] = ()) 
                          cfg.compiler_timeout_sec, lane="compile")
     except Exception as exc:  # noqa: BLE001 - any failure falls back
         log.warning("prompt compiler call failed: %s", type(exc).__name__)
-        return _fallback(prompt, zones, f"error:{type(exc).__name__}")
+        return _fallback(prompt, zones, f"error:{type(exc).__name__}", online=True)
     if result.value is None:
-        return _fallback(prompt, zones, result.error or "invalid_output")
+        return _fallback(prompt, zones, result.error or "invalid_output", online=True)
     return _post_validate(DetectionPlan.from_compiled(result.value, prompt), zones)

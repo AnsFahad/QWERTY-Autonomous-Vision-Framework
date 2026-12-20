@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from qwerty.compiler import MissingZoneError  # noqa: E402
 from qwerty.config import SearchConfig, apply_preset  # noqa: E402
 from qwerty.incidents import print_incidents  # noqa: E402
-from qwerty.orchestrator import SearchRequest, run_search  # noqa: E402
+from qwerty.orchestrator import SearchRequest, run_search, run_warnings  # noqa: E402
 from qwerty.video_source import VideoOpenError  # noqa: E402
 
 ZONE_SYNTAX = "--zone NAME=x,y;x,y;x,y"
@@ -92,6 +92,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--budget-usd", type=_non_negative)
     p.add_argument("--model", help="VLM model id")
     p.add_argument("--scan-model", help="VLM model id for semantic scans")
+    p.add_argument("--fallback-model", help="VLM model id to ask once when the first is out of quota or down")
     p.add_argument("--local-only", action="store_true", help="never call the VLM")
     p.add_argument("--no-verify", action="store_true", help="keep candidates the VLM rejects")
     p.add_argument("--allow-slow", action="store_true", help="allow the max preset on a live source")
@@ -126,6 +127,8 @@ def build_request_and_config(ns: argparse.Namespace) -> tuple[SearchRequest, Sea
         cfg.vlm.model = ns.model
     if ns.scan_model:
         cfg.vlm.scan_model = ns.scan_model
+    if ns.fallback_model:
+        cfg.vlm.fallback_model = ns.fallback_model
     if ns.local_only:
         cfg.vlm.local_only = True
     if ns.no_verify:
@@ -174,10 +177,8 @@ def main(argv: list[str] | None = None) -> int:
     print_incidents(res.incidents)
     s = res.summary
     print(f"frames: {s['frames']}  avg fps: {s['avg_fps']}  VLM spend: ${s['spent_usd']:.4f}")
-    unchecked = s["failed_scans"] + s["dropped_scans"]
-    if unchecked:
-        print(f"warning: {unchecked} of {s['scans']} scans got no answer; part of the video was not checked",
-              file=sys.stderr)
+    for warning in run_warnings(s, res.incidents):
+        print(f"warning: {warning}", file=sys.stderr)
     print(f"run folder: {res.run_dir}")
     return 0
 

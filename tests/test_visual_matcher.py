@@ -147,6 +147,20 @@ def test_uniformly_similar_scene_no_match():
     assert got == []
 
 
+def test_close_runner_up_goes_to_the_vlm():
+    # Real clip: the target scored 0.77 and the person beside him 0.75, under the 0.05 margin.
+    pair = [(1, 0.77, box(0)), (2, 0.75, box(1))]
+    m, _, got, _ = make(vlm_available=True)
+    run(m, [pair] * 60)
+    assert [c.track_ids for c in got] == [(1,)] and got[0].needs_vlm  # only the leader, and only once
+    off, _, got_off, _ = make(vlm_available=False)
+    run(off, [pair] * 60)
+    assert got_off == []  # without the VLM the margin still decides
+    tie, _, got_tie, _ = make(vlm_available=True)
+    run(tie, [[(1, 0.77, box(0)), (2, 0.77, box(1))]] * 60)
+    assert got_tie == []  # no leader, nothing to verify
+
+
 def test_solo_track_needs_vlm_or_solo_threshold():
     m, _, got, _ = make(vlm_available=True)
     run(m, [[(1, 0.8, box(0))]] * 30)
@@ -175,6 +189,19 @@ def test_exit_event_sets_end():
     run(m2, [[(1, 0.95, box(0))] + bystanders(3)] * 30)
     run(m2, [[(1, 0.2, box(0))] + bystanders(3)] * 30, start=30)
     assert [e.kind for e in eps2].count("exit") == 1
+
+
+def test_matched_target_drifting_but_still_best_is_kept():
+    # Real clip: walking towards the camera, the target's similarity drifted from 0.81 to 0.60 while the
+    # person beside him stayed near 0.55; he was in view until the end.
+    m, _, got, eps = make(vlm_available=True)
+    run(m, [[(1, 0.80, box(0)), (2, 0.55, box(1))]] * 30)
+    run(m, [[(1, 0.60, box(0)), (2, 0.55, box(1))]] * 60, start=30)
+    assert [c.track_ids for c in got] == [(1,)]
+    assert [e.kind for e in eps].count("exit") == 0 and eps[-1].t_sec == pytest.approx(80 / FPS)
+    # Someone else becomes the better match: the drifted match ends.
+    run(m, [[(1, 0.60, box(0)), (2, 0.66, box(1))]] * 40, start=90)
+    assert [e.kind for e in eps].count("exit") == 1
 
 
 def test_close_all_exits_matched():
