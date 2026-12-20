@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import numpy as np
 import pytest
 
@@ -300,3 +302,13 @@ def test_gap_tolerance_in_seconds():
     assert first_hit(run(engine(["dog"], rule, fps=20.0), short_gap, fps=20.0), 20.0) == pytest.approx(0.5)
     long_gap = [dog] * 7 + [[]] * 5 + [dog] * 20  # back at 0.60 s (gap 0.30 s) → restarts
     assert first_hit(run(engine(["dog"], rule, fps=20.0), long_gap, fps=20.0), 20.0) == pytest.approx(1.1)
+
+
+def test_dashcam_collision_forgets_old_contacts():
+    """The v1 detector keeps a contact frame for every pair that ever touched; on a live run that only grows."""
+    eng = engine(["car"], [FastRule(type="collision_ttc", subject="car")])
+    det = eng._collision[0]
+    det._last_contact_frame.update({(1, 2): 10, (7, 8): 300, (3, 4): 400, (5, 6): 405})
+    det.active_events[(5, 6)] = SimpleNamespace(end_frame=405)  # still in an event: its contact frame decides when the event ends
+    eng.evaluate([], 410 / 30.0, 410)
+    assert det._last_contact_frame == {(3, 4): 400, (5, 6): 405}

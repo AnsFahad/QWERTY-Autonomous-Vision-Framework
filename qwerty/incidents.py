@@ -72,6 +72,7 @@ class _Episode:
     montage: str | None = None
     exited: bool = False
     written: bool = False
+    keys: set = field(default_factory=set)  # episode keys that point at this episode
 
 
 def _active(ep: _Episode) -> bool:
@@ -103,14 +104,19 @@ class _ImageWriter:
                 self._q.task_done()
 
 
+# Updates for an episode whose verdict has not arrived are kept this long; the VLM answers well within it.
+PENDING_KEEP_SEC = 300.0
+
+
 class IncidentLog:
     def __init__(self, run_dir: Path, merge_gap_sec: float, semantic_merge_gap_sec: float):
         self.run_dir = Path(run_dir)
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.merge_gap_sec = merge_gap_sec
         self.semantic_merge_gap_sec = semantic_merge_gap_sec
-        self._episodes: list[_Episode] = []
-        self._by_key: dict[tuple, _Episode] = {}
+        self._episodes: list[_Episode] = []  # every episode, for the final report
+        self._live: list[_Episode] = []  # episodes not yet written to incidents.jsonl
+        self._by_key: dict[tuple, _Episode] = {}  # keys of live episodes only
         self._pending: dict[tuple, tuple[float, bool]] = {}  # episode_key -> (latest t, exited)
         self._now = 0.0
         self._serial = 0
@@ -151,6 +157,7 @@ class IncidentLog:
             if _verdict_key(v) > _verdict_key(ep.verdict):
                 ep.verdict = v
         self._by_key[c.episode_key] = ep
+        ep.keys.add(c.episode_key)
         buffered = self._pending.pop(c.episode_key, None)
         if buffered is not None:
             t, exited = buffered
@@ -179,7 +186,7 @@ class IncidentLog:
         ep = self._by_key.get(c.episode_key)
         if ep is not None and not ep.written and (_active(ep) or c.start_sec - ep.end <= self._gap(c.mode)):
             return ep
-        for ep in reversed(self._episodes):
+        for ep in reversed(self._live):
             if (not ep.written and ep.mode == c.mode and ep.anomaly_type == c.anomaly_type
                     and ep.track_ids == tuple(c.track_ids) and c.start_sec - ep.end <= self._gap(c.mode)):
                 return ep
@@ -192,6 +199,7 @@ class IncidentLog:
                       verdict=v, start=c.start_sec, end=end, peak=c.t_sec, peak_score=_score(v),
                       wall_clock=c.wall_clock, detail=c.detail, similarity=c.similarity)
         self._episodes.append(ep)
+        self._live.append(ep)
         for name, tf, boxed in _snapshot_frames(c.strip):
             rel = f"snapshots/ep{ep.serial}_{name}.jpg"
             self._writer.put(self.run_dir / rel, _boxed(tf, c.bbox) if boxed else tf.frame.copy())
@@ -203,11 +211,20 @@ class IncidentLog:
         return ep
 
     def _flush_closed(self) -> None:
-        for ep in self._episodes:
-            if ep.written:
-                continue
-            if not _active(ep) and self._now - ep.end > self._gap(ep.mode):
+        still_live = []
+        for ep in self._live:
+            if not ep.written and not _active(ep) and self._now - ep.end > self._gap(ep.mode):
                 self._write_live(ep)
+            if ep.written:
+                for k in ep.keys:
+                    if self._by_key.get(k) is ep:
+                        del self._by_key[k]
+            else:
+                still_live.append(ep)
+        self._live = still_live
+        horizon = self._now - PENDING_KEEP_SEC
+        if self._pending and min(t for t, _ in self._pending.values()) < horizon:
+            self._pending = {k: v for k, v in self._pending.items() if v[0] >= horizon}
 
     def _write_live(self, ep: _Episode) -> None:
         ep.written = True

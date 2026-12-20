@@ -224,7 +224,14 @@ def _post_validate(plan: DetectionPlan, zones: Sequence[str]) -> DetectionPlan:
     rules: list[FastRule] = []
     default_label = plan.event_labels[0] if plan.event_labels else "event"
 
+    has_collision = False
     for rule in plan.fast_rules:
+        if rule.type == "collision_ttc":
+            # One collision rule watches every vehicle class; a second would report each crash again.
+            if has_collision:
+                warnings.append("dropped duplicate collision_ttc rule")
+                continue
+            has_collision = True
         bound = [rule]
         if rule.zone is not None and rule.zone not in zones:
             if not zones:

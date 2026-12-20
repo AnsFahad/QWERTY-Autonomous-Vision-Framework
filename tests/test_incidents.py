@@ -243,3 +243,21 @@ def test_finalise_idempotent(tmp_path):
     b = L.finalise()
     assert [i.incident_id for i in a] == [i.incident_id for i in b] == [1]
     assert len(lines(tmp_path / "incidents.jsonl")) == 1
+
+
+def test_bookkeeping_stays_small_on_a_long_run(tmp_path):
+    """A live run sees thousands of episodes; only open ones and recent buffered updates may be held."""
+    L = log(tmp_path)
+    n = 300
+    for k in range(n):
+        t = 10.0 * k
+        key = ("fast_rule", 0, (k, k + 1))
+        L.add(result(tracks=(k, k + 1), t=t, key=key, strip_n=1))
+        L.on_episode(EpisodeUpdate(key, "exit", t + 0.5))
+        L.on_episode(EpisodeUpdate(("fast_rule", 0, (-k, -k - 1)), "update", t + 1.0))  # never verified
+        if k:
+            L.on_episode(EpisodeUpdate(("fast_rule", 0, (k - 1, k)), "update", t + 1.0))  # after it was written
+    assert len(L._live) <= 2 and len(L._by_key) <= 2
+    assert len(L._pending) <= 2 * (300 // 10) + 2  # updates kept for about 5 minutes of video
+    assert len(lines(tmp_path / "incidents.jsonl")) == n - 1
+    assert len(L.finalise()) == n

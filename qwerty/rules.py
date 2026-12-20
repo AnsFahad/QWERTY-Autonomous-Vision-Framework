@@ -341,6 +341,11 @@ class RuleEngine:
             det = self._collision[idx]
             active = det.process_frame(tracks, frame_idx, t)
             det.completed_events.clear()  # events are reported through hits; keep memory flat
+            # Contact frames only matter for active events and for the linger window; forget the rest.
+            stale = [pair for pair, f in det._last_contact_frame.items()
+                     if pair not in det.active_events and frame_idx - f > det.event_linger_frames]
+            for pair in stale:
+                del det._last_contact_frame[pair]
             by_id = {int(tr["id"]): tr for tr in tracks}
             out = []
             for ev in active:
