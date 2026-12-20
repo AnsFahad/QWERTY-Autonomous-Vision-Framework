@@ -96,6 +96,16 @@ def test_timestamps_without_fps_metadata():
     assert ts[3] == pytest.approx(0.1, abs=1e-6)
 
 
+@pytest.mark.parametrize("meta_fps", [0.0, 1000.0, 90000.0])  # missing, or a timebase reported as the rate
+def test_rate_is_measured_when_metadata_is_missing_or_implausible(meta_fps):
+    src = VideoSource("x.mp4", process_fps=30.0,
+                      capture_factory=lambda s: FakeCap(n=120, fps=meta_fps, pos_ms=lambda i: i * 1000.0 / 60))
+    assert src.src_fps == pytest.approx(60.0) and src.stride == 2
+    frames = list(src)
+    assert [f.frame_idx for f in frames] == list(range(0, 120, 2))  # the probe frame is not lost or repeated
+    assert frames[1].t_sec == pytest.approx(2 / 60) and frames[-1].t_sec == pytest.approx(118 / 60)
+
+
 def test_non_increasing_pos_falls_back_to_index():
     src = VideoSource("x.mp4", process_fps=None,
                       capture_factory=lambda s: FakeCap(fps=25.0, pos_ms=lambda i: 40.0 * min(i, 4)))
@@ -269,3 +279,43 @@ def test_stream_credentials_are_masked_in_errors_and_logs(caplog):
     list(src)
     assert "reconnecting to rtsp://***@camera.example/stream" in caplog.text and "s3cr" not in caplog.text
     assert opened[0] == url  # the capture itself still gets the credentials
+
+
+def test_close_never_releases_a_capture_that_is_still_reading(monkeypatch):
+    """Releasing a native capture while another thread is inside read() can crash the process."""
+    import qwerty.video_source as vs
+
+    monkeypatch.setattr(vs, "CLOSE_JOIN_SEC", 0.1)
+    unblock, reading = threading.Event(), threading.Event()
+    events = []
+
+    class Stuck(FakeCap):
+        def read(self):
+            if self.idx >= 0:  # every read after the first blocks, like a stalled network stream
+                reading.set()
+                unblock.wait(5.0)
+                events.append("read returned")
+                return False, None
+            return super().read()
+
+        def release(self):
+            events.append("release")
+            super().release()
+
+    src = VideoSource("rtsp://cam", capture_factory=lambda s: Stuck(n=50), reconnect_attempts=0)
+    it = iter(src)
+    next(it)
+    assert reading.wait(2.0)
+    src.close()
+    assert events == []  # the reader is still inside read(): close() leaves the capture alone
+    unblock.set()
+    assert wait_until(lambda: events == ["read returned", "release"])
+
+
+def wait_until(cond, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if cond():
+            return True
+        time.sleep(0.01)
+    return cond()

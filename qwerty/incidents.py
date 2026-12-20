@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import shutil
 import queue
 import threading
 from dataclasses import dataclass, field
@@ -295,8 +296,12 @@ class IncidentLog:
             return rel
         target = p.with_name(new + p.name[len(old):])
         src, dst = self.run_dir / p, self.run_dir / target
-        if src.exists():
-            os.replace(src, dst)
+        if src.exists() and not dst.exists():
+            # incidents.jsonl already points at the provisional name, so keep it: a hard link costs no space.
+            try:
+                os.link(src, dst)
+            except OSError:
+                shutil.copyfile(src, dst)
         return target.as_posix()
 
     # -- reports -------------------------------------------------------------

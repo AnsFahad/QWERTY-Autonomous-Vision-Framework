@@ -82,6 +82,12 @@ def _encode_image(img: np.ndarray) -> dict[str, Any]:
     return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}
 
 
+def _has_credentials(client: object) -> bool:
+    """Whether the SDK found an API key, a token, or a signed-in profile (environment or disk)."""
+    return any(getattr(client, name, None) for name in ("api_key", "auth_token", "credentials",
+                                                        "_credential_headers"))
+
+
 class VLMClient:
     def __init__(self, cfg: VLMConfig, client: object | None = None, call_log: Path | None = None) -> None:
         self.cfg = cfg
@@ -89,6 +95,7 @@ class VLMClient:
         self.call_log = Path(call_log) if call_log else None
         self.available = not cfg.local_only
         self.last_error: str | None = None
+        self._unavailable_reason = "unavailable"
         self._lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._spent = {lane: 0.0 for lane in LANES}
@@ -108,7 +115,7 @@ class VLMClient:
             return self._fail("local_only", model)
         client = self._get_client()
         if client is None:
-            return self._fail("unavailable", model)
+            return self._fail(self._unavailable_reason, model)
 
         reserve = self.reservation_usd(system, text, len(images), lane)
         if not self._reserve(lane, reserve):
@@ -172,10 +179,17 @@ class VLMClient:
 
     def reservation_usd(self, system: str, text: str, n_images: int, lane: Lane) -> float:
         """Worst-case cost of one call, reserved before it is sent."""
-        in_price, out_price = price_for(self._model_for(lane))
+        model = self._model_for(lane)
+        in_price, out_price = price_for(model)
+        attempts = 1
+        if model in FALLBACK_MODELS:
+            # A declined attempt and the fallback that serves the reply are billed separately.
+            attempts = 2
+            in_price = max(price_for(m)[0] for m in FALLBACK_MODELS)
+            out_price = max(price_for(m)[1] for m in FALLBACK_MODELS)
         in_tokens = IMAGE_TOKEN_ESTIMATE * n_images + len(system + text) / 3
         max_tokens = self.cfg.max_tokens_compile if lane == "compile" else self.cfg.max_tokens_verify
-        return (in_tokens * in_price + max_tokens * out_price) / 1e6
+        return attempts * (in_tokens * in_price + max_tokens * out_price) / 1e6
 
     def stats(self) -> dict:
         with self._lock:
@@ -199,12 +213,19 @@ class VLMClient:
                 try:
                     if anthropic is None:
                         raise ImportError("VLM SDK not installed")
-                    self._client = anthropic.Anthropic(max_retries=self.cfg.max_retries)
+                    client = anthropic.Anthropic(max_retries=self.cfg.max_retries)
                 except Exception as exc:  # noqa: BLE001
                     self.available = False
-                    self.last_error = "unavailable"
+                    self.last_error = self._unavailable_reason = "unavailable"
                     log.warning("VLM client unavailable: %s", type(exc).__name__)
                     return None
+                if not _has_credentials(client):
+                    # The SDK builds a client without credentials and only fails per request.
+                    self.available = False
+                    self.last_error = self._unavailable_reason = "unavailable:no_credentials"
+                    log.warning("VLM client unavailable: no API key or signed-in profile found")
+                    return None
+                self._client = client
             return self._client
 
     def _fail(self, error: str, model: str) -> VLMResult:

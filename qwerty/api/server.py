@@ -74,6 +74,7 @@ mimetypes.add_type("text/javascript", ".js")
 _JOB_ID = re.compile(r"[0-9a-f]{32}")
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost", "::1")
 MAX_QUEUED_JOBS = 4  # jobs waiting behind the running one
+MAX_REF_IMAGE_MB = 25  # a reference photo, not a video
 _ENV_TOKEN: Any = object()
 
 
@@ -254,6 +255,10 @@ class _Jobs:
                 result = self.runner(request, cfg, progress=lambda frames, total: self._progress(job_id, frames))
                 outcome = {"status": "done", "run_dir": str(Path(result.run_dir).resolve()),
                            "incidents": [i.model_dump(mode="json") for i in result.incidents]}
+            except MissingZoneError as exc:
+                message = f"the prompt needs a zone ('{exc.zone}'); {ZONE_FORMAT}"
+                log.error("job %s failed: %s", job_id, message)
+                outcome = {"status": "failed", "error": message}
             except BaseException as exc:  # noqa: BLE001 - the worker must outlive any job
                 message = mask_url(f"{type(exc).__name__}: {exc}")
                 log.error("job %s failed: %s", job_id, message)
@@ -438,7 +443,8 @@ def create_app(runner: Callable = run_search, cfg_factory: Callable[[], SearchCo
                 source = str(saved)
             ref_path = None
             if ref_image is not None:
-                ref_path = str(_save_upload(ref_image, folder, "ref", IMAGE_SUFFIXES, max_bytes))
+                ref_path = str(_save_upload(ref_image, folder, "ref", IMAGE_SUFFIXES,
+                                            min(max_bytes, MAX_REF_IMAGE_MB * 1024 * 1024)))
             request = SearchRequest(video=source, prompt=prompt, ref_image=ref_path, ref_hint=ref_hint or None,
                                     zones=polygons, max_frames=URL_MAX_FRAMES if video_url else None)
             jobs.add(job_id, request, cfg)

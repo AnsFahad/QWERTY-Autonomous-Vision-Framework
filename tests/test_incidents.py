@@ -179,7 +179,7 @@ def test_snapshots_written_when_episode_opens(tmp_path):
     for i in incs:
         assert all((tmp_path / p).is_file() for p in i.snapshot_paths)
         assert i.montage_path and (tmp_path / i.montage_path).is_file()
-    assert not any(p.name.startswith("ep") for p in (tmp_path / "snapshots").iterdir())
+    assert any(p.name.startswith("ep") for p in (tmp_path / "snapshots").iterdir())  # live lines still use them
 
 
 def test_incidents_jsonl_written_on_close(tmp_path):
@@ -261,3 +261,15 @@ def test_bookkeeping_stays_small_on_a_long_run(tmp_path):
     assert len(L._pending) <= 2 * (300 // 10) + 2  # updates kept for about 5 minutes of video
     assert len(lines(tmp_path / "incidents.jsonl")) == n - 1
     assert len(L.finalise()) == n
+
+
+def test_live_lines_keep_working_paths_after_finalise(tmp_path):
+    L = log(tmp_path)
+    L.add(result(t=5.0))
+    L.on_episode(EpisodeUpdate(("fast_rule", 0, (1, 2)), "exit", 5.5))
+    L.add(result(tracks=(3, 4), t=20.0, key=("fast_rule", 0, (3, 4))))  # closes the first episode
+    live = lines(tmp_path / "incidents.jsonl")
+    assert live and live[0]["snapshot_paths"]
+    L.finalise()
+    for row in lines(tmp_path / "incidents.jsonl"):
+        assert all((tmp_path / p).is_file() for p in row["snapshot_paths"]), row["snapshot_paths"]

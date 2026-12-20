@@ -95,6 +95,7 @@ class FastPathConfig:
     track_conf: float = 0.1
     report_conf: float = 0.25
     track_buffer_scale: float = 0.5  # buffered IoU for ByteTrack: each box grows by this share per side
+    vram_gb: float = 0.25  # detector + depth on the GPU (measured 0.16 GB at 640 px on a 4 GB card)
     half: bool = False
     depth_long_side: int = 640
     box_history_sec: float = 3.0
@@ -141,6 +142,7 @@ class VLMConfig:
     scan_model: Optional[str] = None  # None: same as `model`
     compiler_effort: str = "medium"
     verifier_effort: str = "low"
+    scan_effort: str = "low"  # scans stay cheap in every preset
     budget_usd: float = 2.0
     verify_budget_share: float = 0.5
     max_calls_per_minute: int = 30
@@ -181,6 +183,7 @@ def apply_preset(cfg: SearchConfig, name: Literal["fast", "balanced", "max"]) ->
         out.fast.detector_weights = "yolov8l-worldv2.pt"
         out.fast.imgsz = 1280
         out.fast.half = True
+        out.fast.vram_gb = 0.5  # measured 0.40 GB at 1280 px, fp16
         out.matcher.every_k_frames = 5
         out.semantic.sample_interval_sec = 1.0
         out.matcher.clip_model = "ViT-L-14"

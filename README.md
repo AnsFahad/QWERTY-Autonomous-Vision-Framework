@@ -268,7 +268,7 @@ Perception takes about 25 ms per frame at p50 on `balanced` and `fast`, and 83 m
 
 ### Cost
 
-The VLM has four lanes: `compile` (read the prompt, once per run), `classify` (describe the reference photo), `verify` (check candidates) and `scan` (semantic actions). Each run has a spend cap (`--budget-usd`, default $2.00). Before every call the worst case for its tokens is reserved against the cap, so a run never goes over it. Scans may spend at most half the cap, so verification always has budget left. Scans also have their own calls-per-minute limit (18 by default), separate from the compile, classify and verify calls (12), so a busy scan never rate-limits verification. `--scan-model` can put the scan lane on a cheaper model; `eval/README.md` shows how to check that it finds as much on your clips. Actual calls and spend per lane are in `summary.json` after each run.
+The VLM has four lanes: `compile` (read the prompt, once per run), `classify` (describe the reference photo), `verify` (check candidates) and `scan` (semantic actions). Each run has a spend cap (`--budget-usd`, default $2.00). Before every call the worst case for its tokens is reserved against the cap, including a second attempt when the server falls back to another model, so a run stays within it. Scans may spend at most half the cap, so verification always has budget left. Scans also have their own calls-per-minute limit (18 by default), separate from the compile, classify and verify calls (12), so a busy scan never rate-limits verification. `--scan-model` can put the scan lane on a cheaper model; `eval/README.md` shows how to check that it finds as much on your clips. Actual calls and spend per lane are in `summary.json` after each run.
 
 ### Privacy
 

@@ -310,5 +310,18 @@ def test_dashcam_collision_forgets_old_contacts():
     det = eng._collision[0]
     det._last_contact_frame.update({(1, 2): 10, (7, 8): 300, (3, 4): 400, (5, 6): 405})
     det.active_events[(5, 6)] = SimpleNamespace(end_frame=405)  # still in an event: its contact frame decides when the event ends
-    eng.evaluate([], 410 / 30.0, 410)
+    eng._step = 409  # the next evaluate is processed frame 410
+    eng.evaluate([], 410 / 30.0, 820)
     assert det._last_contact_frame == {(3, 4): 400, (5, 6): 405}
+
+
+def test_dashcam_collision_counts_processed_frames():
+    """The v1 detector's windows are in frames at the processed rate; source indices skip at stride 2 or on drops."""
+    eng = engine(["car"], [FastRule(type="collision_ttc", subject="car")], fps=30.0)
+    det = eng._collision[0]
+    seen = []
+    real = det.process_frame
+    det.process_frame = lambda tracks, frame_id, t: seen.append(frame_id) or real(tracks, frame_id, t)
+    for k, src_idx in enumerate([0, 2, 4, 9, 11]):  # stride 2 from a 60 fps file, then a drop
+        eng.evaluate([], k / 30.0, src_idx)
+    assert seen == [0, 1, 2, 3, 4]

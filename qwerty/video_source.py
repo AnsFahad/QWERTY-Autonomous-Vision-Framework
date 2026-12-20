@@ -24,7 +24,9 @@ log = logging.getLogger(__name__)
 LIVE_PREFIXES = ("rtsp://", "rtsps://", "http://", "https://")  # may be live; see STREAM_PREFIXES
 STREAM_PREFIXES = ("rtsp://", "rtsps://")  # always live; an http(s) link is live only if its length is unknown
 DEFAULT_FPS = 30.0
+CLOSE_JOIN_SEC = 5.0  # how long close() waits for the reader thread
 MIN_VALID_FPS = 5.0
+MAX_VALID_FPS = 240.0  # above this the container reported a timebase, not a frame rate
 
 
 @dataclass
@@ -65,7 +67,8 @@ class VideoSource:
         if self._cap is None or not self._cap.isOpened():
             raise VideoOpenError(mask_url(f"cannot open video source: {source!r}"))
         meta_fps = float(self._cap.get(cv2.CAP_PROP_FPS) or 0.0)
-        self.src_fps = meta_fps if meta_fps > MIN_VALID_FPS else DEFAULT_FPS
+        valid_meta = MIN_VALID_FPS < meta_fps <= MAX_VALID_FPS
+        self.src_fps = meta_fps if valid_meta else DEFAULT_FPS
 
         ok, frame = self._cap.read()
         if not ok or frame is None:
@@ -86,6 +89,9 @@ class VideoSource:
         self.process_fps = self.src_fps / self.stride
 
         self._first = (frame, float(self._cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0))
+        self._ahead: list[tuple[np.ndarray, float]] = []  # frames read early, served before the capture
+        if not self.is_live and not valid_meta:
+            self._measure_rate(process_fps)
         self._start = time.monotonic()
         self._stop = threading.Event()
         self._cond = threading.Condition()
@@ -94,6 +100,32 @@ class VideoSource:
         self._thread: threading.Thread | None = None
 
     # ------------------------------------------------------------------ files
+
+    def _measure_rate(self, process_fps: float | None) -> None:
+        """Read the second frame to measure the rate from the timestamps; keep it for iteration."""
+        ok, frame = self._cap.read()
+        if not ok or frame is None:
+            return
+        pos = float(self._cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+        self._ahead.append((frame, pos))
+        delta_ms = pos - self._first[1]
+        if delta_ms > 0 and MIN_VALID_FPS < 1000.0 / delta_ms <= MAX_VALID_FPS:
+            self.src_fps = 1000.0 / delta_ms
+            self.stride = max(1, round(self.src_fps / process_fps)) if process_fps else 1
+            self.process_fps = self.src_fps / self.stride
+
+    def _read(self) -> tuple[bool, np.ndarray | None, float]:
+        if self._ahead:
+            frame, pos = self._ahead.pop(0)
+            return True, frame, pos
+        ok, frame = self._cap.read()
+        return ok, frame, float(self._cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
+
+    def _grab(self) -> bool:
+        if self._ahead:
+            self._ahead.pop(0)
+            return True
+        return self._cap.grab()
 
     def _iter_file(self) -> Iterator[TimedFrame]:
         frame, pos_ms = self._first
@@ -114,14 +146,13 @@ class VideoSource:
             yield TimedFrame(frame, t_sec, idx)
 
             for _ in range(self.stride - 1):
-                if not self._cap.grab():
+                if not self._grab():
                     return
                 idx += 1
-            ok, frame = self._cap.read()
+            ok, frame, pos_ms = self._read()
             if not ok or frame is None:
                 return
             idx += 1
-            pos_ms = float(self._cap.get(cv2.CAP_PROP_POS_MSEC) or 0.0)
 
     # ------------------------------------------------------------------- live
 
@@ -175,6 +206,8 @@ class VideoSource:
             with self._cond:
                 self._ended = True
                 self._cond.notify_all()
+            if self._stop.is_set():
+                self._release()  # close() left the capture to this thread
 
     def _iter_live(self) -> Iterator[TimedFrame]:
         self._start = time.monotonic()  # stream time starts now, not when the source was opened before setup
@@ -204,7 +237,12 @@ class VideoSource:
         with self._cond:
             self._cond.notify_all()
         if self._thread is not None:
-            self._thread.join(timeout=5.0)
+            self._thread.join(timeout=CLOSE_JOIN_SEC)
+            if self._thread.is_alive():
+                return  # still inside read(); the reader releases the capture when that returns
+        self._release()
+
+    def _release(self) -> None:
         try:
             self._cap.release()
         except Exception:  # noqa: BLE001

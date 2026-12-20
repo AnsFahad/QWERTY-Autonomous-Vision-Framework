@@ -148,6 +148,7 @@ class RuleEngine:
         self._attr: dict[tuple[int, int], deque] = {}  # (rule, track) -> (t, item seen on head)
         self._last_seen: dict[int, float] = {}  # track id -> last time it was measured
         self._cctv: dict[tuple[int, tuple[int, int]], dict[str, Any]] = {}
+        self._step = -1
 
     # ------------------------------------------------------------ helpers
 
@@ -195,6 +196,7 @@ class RuleEngine:
     # ------------------------------------------------------------ evaluate
 
     def evaluate(self, tracks: list[dict], t_sec: float, frame_idx: int) -> list[RuleHit]:
+        self._step += 1  # processed-frame counter: frame-count windows are meant at the processed rate
         live = [t for t in tracks if t.get("time_since_update", 0) == 0]
         for t in live:
             self._last_seen[int(t["id"])] = t_sec
@@ -339,17 +341,18 @@ class RuleEngine:
     def _rule_collision_ttc(self, idx, r, tracks, live, t, frame_idx):
         if self.camera_mode == "dashcam":
             det = self._collision[idx]
-            active = det.process_frame(tracks, frame_idx, t)
+            step = self._step
+            active = det.process_frame(tracks, step, t)
             det.completed_events.clear()  # events are reported through hits; keep memory flat
             # Contact frames only matter for active events and for the linger window; forget the rest.
             stale = [pair for pair, f in det._last_contact_frame.items()
-                     if pair not in det.active_events and frame_idx - f > det.event_linger_frames]
+                     if pair not in det.active_events and step - f > det.event_linger_frames]
             for pair in stale:
                 del det._last_contact_frame[pair]
             by_id = {int(tr["id"]): tr for tr in tracks}
             out = []
             for ev in active:
-                if ev.end_frame != frame_idx:  # lingering after contact ended: not a hit
+                if ev.end_frame != step:  # lingering after contact ended: not a hit
                     continue
                 pair = [by_id[i] for i in (ev.car_a_id, ev.car_b_id) if i in by_id]
                 if len(pair) != 2:

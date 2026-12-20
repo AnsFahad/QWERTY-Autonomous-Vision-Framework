@@ -399,3 +399,21 @@ def test_old_jobs_are_read_from_disk(tmp_path, monkeypatch):
         assert len(client.app.state.jobs._jobs) <= 2
         assert client.get(f"/jobs/{ids[0]}").json()["status"] == "done"
         assert len(client.get(f"/jobs/{ids[0]}/incidents").json()) == 1
+
+
+def test_zone_error_during_a_job_explains_the_api_format(tmp_path):
+    from qwerty.compiler import MissingZoneError
+
+    with make_client(tmp_path, Runner(error=MissingZoneError("loading bay"))) as client:
+        body = wait(client, submit(client).json()["job_id"])
+    assert body["status"] == "failed" and "loading bay" in body["error"]
+    assert "--zone" not in body["error"] and "zones is JSON" in body["error"]
+
+
+def test_reference_photo_has_its_own_size_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "MAX_REF_IMAGE_MB", 1)
+    with make_client(tmp_path) as client:
+        big = ("p.png", b"\x89PNG" + b"\x00" * (2 * 1024 * 1024), "image/png")
+        r = submit(client, files={**VIDEO, "ref_image": big})
+        assert r.status_code == 413 and "1 MB" in r.json()["detail"]
+    assert not list((tmp_path / "runs" / "uploads").glob("*/*"))

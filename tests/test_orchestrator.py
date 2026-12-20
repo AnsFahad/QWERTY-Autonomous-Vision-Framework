@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import time
 from pathlib import Path
 
 import cv2
@@ -325,3 +326,39 @@ def test_normal_traffic_has_no_collision(tmp_path, camera_mode, tracker):
     print("\nincidents:", [(i.verdict.mode, i.verdict.anomaly_type, i.start_sec) for i in res.incidents])
     print("stage_ms:", res.summary["stage_ms"], "avg_fps:", res.summary["avg_fps"])
     assert [i for i in res.incidents if i.verdict.anomaly_type == "collision"] == []
+
+
+class RecordingWriter:
+    def __init__(self, *args):
+        self.args, self.frames, self.released = args, [], False
+
+    def write(self, img):
+        time.sleep(0.05)  # slow disk
+        self.frames.append(int(img[0, 0, 0]))
+
+    def release(self):
+        self.released = True
+
+
+def test_annotated_video_is_written_off_the_frame_loop(monkeypatch):
+    made = []
+    monkeypatch.setattr(orch.cv2, "VideoWriter", lambda *a: made.append(RecordingWriter(*a)) or made[-1])
+    out = orch.AnnotatedVideo("o.mp4", fps=10.0)
+    t0 = time.perf_counter()
+    for k, t in enumerate([0.0, 0.1, 0.35, 0.4]):  # 0.35: a slow live frame, so 0.2 and 0.3 repeat frame 1
+        out.put(np.full((8, 8, 3), k, np.uint8), t)
+    assert time.perf_counter() - t0 < 0.05  # enqueue only
+    out.close()
+    w = made[0]
+    assert w.args[2] == 10.0 and w.released
+    assert w.frames == [0, 1, 1, 1, 3]  # one frame per 0.1 s of video time; 2 at 0.35 became 0.4's slot
+
+
+def test_clip_vram_check_leaves_room_for_the_detector():
+    """CLIP is loaded before the detector, so its free-VRAM check must count what the detector will take."""
+    from qwerty.config import apply_preset
+
+    base = SearchConfig()
+    assert orch._clip_cpu_threshold_gb(base, detector_pending=False) == base.matcher.cpu_below_free_vram_gb
+    assert orch._clip_cpu_threshold_gb(base, detector_pending=True) == pytest.approx(1.5 + 0.25)
+    assert orch._clip_cpu_threshold_gb(apply_preset(base, "max"), detector_pending=True) == pytest.approx(1.5 + 0.5)

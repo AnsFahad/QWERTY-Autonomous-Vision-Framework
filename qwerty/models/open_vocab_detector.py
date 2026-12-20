@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import os
+import uuid
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -28,6 +29,16 @@ def _file_sha1(path: Path) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _save_atomically(model: Any, path: Path) -> None:
+    """Write through a temp file unique to this process, so concurrent runs never share one."""
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp.pt")
+    try:
+        model.save(str(tmp))
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 def vocab_cache_name(stem: str, classes: Sequence[str], weights_sha1: str, imgsz: int,
@@ -105,9 +116,7 @@ class OpenVocabDetector:
         except ImportError:
             pass
         self.cache_dir.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp.pt")
-        model.save(str(tmp))
-        os.replace(tmp, path)
+        _save_atomically(model, path)
         return model
 
     # -------------------------------------------------------------- inference
