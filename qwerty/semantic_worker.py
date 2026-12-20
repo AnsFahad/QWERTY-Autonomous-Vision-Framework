@@ -56,16 +56,19 @@ def _error_result(error: str) -> VLMResult:
 
 class SemanticWorker:
     def __init__(self, cfg: SearchConfig, plan: DetectionPlan, vlm, reference: np.ndarray | None = None,
-                 executor_factory: Callable[[int], Executor] = ThreadPoolExecutor):
+                 executor_factory: Callable[[int], Executor] = ThreadPoolExecutor, recorded: bool = False):
+        """`recorded`: the source is a file, so scans may wait for the VLM instead of being dropped."""
         self.cfg = cfg
         self.plan = plan
         self.vlm = vlm
         self.reference = None if reference is None else reference.copy()
+        self.recorded = recorded
         self._executor_factory = executor_factory
         self.no_vlm_error = "unavailable"  # error reported when no VLM is configured (e.g. "local_only")
         sem = cfg.semantic
         self._gate = ScanGate(sem)
-        self._scan_q: DropOldestQueue[_Spec] = DropOldestQueue(sem.scan_queue_size)
+        self._scan_q: DropOldestQueue[_Spec] = DropOldestQueue(
+            sem.file_scan_queue_size if recorded else sem.scan_queue_size)
         self._verify_q: VerifyQueue[_Spec] = VerifyQueue(sem.verify_queue_size)
         self._results: queue.Queue[VerifiedResult] = queue.Queue()
         self._lock = threading.Lock()
@@ -115,7 +118,12 @@ class SemanticWorker:
             return
         trigger = self._gate.due(tf, tracks)
         if trigger is not None:
-            self._scan_q.put(_Spec("scan", ring=list(self._ring), tracks=dict(self._ring_tracks), trigger=trigger))
+            # Keep only the tiles the scan sends, so a long queue holds a few frames per scan, not the ring.
+            t_end = self._ring[-1].t_sec  # as build_scan_job measures the window
+            window = [f for f in self._ring if f.t_sec >= t_end - sem.window_sec - _EPS]
+            tiles = pick_evenly(window, 4)
+            self._scan_q.put(_Spec("scan", ring=tiles, trigger=trigger,
+                                   tracks={f.frame_idx: self._ring_tracks.get(f.frame_idx, []) for f in tiles}))
             self._wake.set()
 
     def submit_candidate(self, c: Candidate) -> None:
@@ -134,6 +142,15 @@ class SemanticWorker:
                 out.append(self._results.get_nowait())
             except queue.Empty:
                 return out
+
+    def drain_budget(self) -> float:
+        """Seconds to wait at the end of the run: a recorded file also gets time for each scan still waiting."""
+        sem = self.cfg.semantic
+        if not self.recorded:
+            return sem.drain_timeout_sec
+        with self._lock:
+            waiting = len(self._scan_q) + sum(s.kind == "scan" for s in self._inflight.values())
+        return sem.drain_timeout_sec + waiting * sem.file_drain_sec_per_scan
 
     def drain(self, timeout_sec: float) -> None:
         end = time.monotonic() + max(0.0, timeout_sec)
@@ -215,7 +232,7 @@ class SemanticWorker:
         if spec.kind == "scan":
             job = build_scan_job(spec.ring, spec.tracks, self.plan, sem.window_sec)
             job.trigger = spec.trigger
-            lane, wait, effort = "scan", 0.0, vcfg.scan_effort
+            lane, wait, effort = "scan", (sem.file_scan_wait_sec if self.recorded else 0.0), vcfg.scan_effort
         else:
             job = build_verify_job(spec.candidate, self.plan, reference=self.reference)
             lane, wait, effort = "verify", sem.verify_wait_sec, vcfg.verifier_effort

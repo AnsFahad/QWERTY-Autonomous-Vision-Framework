@@ -214,6 +214,22 @@ def test_offline_only_preset_refuses_live(tmp_path, monkeypatch):
     assert res.summary["frames"] == 10 and res.summary["live_drops"] == 3
 
 
+def test_recorded_files_keep_every_scan_and_live_sources_do_not(tmp_path, monkeypatch):
+    made = []
+
+    class Spy(orch.SemanticWorker):
+        def __init__(self, *a, **kw):
+            super().__init__(*a, **kw)
+            made.append(kw.get("recorded"))
+
+    monkeypatch.setattr(orch, "SemanticWorker", Spy)
+    for live in (False, True):
+        monkeypatch.setattr(orch, "VideoSource", lambda v, process_fps=30.0, live=live: FakeSource(v, n=10, live=live))
+        run_search(SearchRequest(video="x.mp4", prompt="car"), cfg(tmp_path / str(live), local_only=True),
+                   perception=FakePerception([]))
+    assert made == [True, False]
+
+
 class DogEmbedder:
     """Zero-shot stub: the photo is a dog; every crop is a little like it."""
 

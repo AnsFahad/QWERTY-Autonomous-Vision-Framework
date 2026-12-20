@@ -36,7 +36,7 @@ class FakeVLM:
     def ask(self, system, text, images, schema, effort, timeout_sec, lane, wait_sec=0.0) -> VLMResult:
         with self._lock:
             self.requests.append(SimpleNamespace(system=system, text=text, images=len(images), schema=schema,
-                                      effort=effort, lane=lane))
+                                      effort=effort, lane=lane, wait_sec=wait_sec))
             self._calls[lane] += 1
             item = self._queue.popleft() if self._queue else self._always
         if self.delay:

@@ -42,7 +42,7 @@ _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
 # Event names that mean the same kind of event; a scan label naming one word of a family belongs to it.
 EVENT_FAMILIES = (
     ("collision", "crash", "accident", "impact"),
-    ("fight", "assault", "attack", "violence", "brawl", "altercation"),
+    ("fight", "assault", "attack", "violence", "brawl", "altercation", "interaction"),
 )
 
 
@@ -315,7 +315,12 @@ class IncidentLog:
 
     def _cross_match(self, a: _Episode, b: _Episode) -> bool:
         if a.anomaly_type.lower() != b.anomaly_type.lower():
-            return False
+            # A rule and a scan can name one event differently ("person_interaction", "fight"): the same
+            # moment and the same kind of event make them one incident.
+            fam = _family(a.anomaly_type)
+            return (fam is not None and fam == _family(b.anomaly_type)
+                    and "semantic_action" in (a.mode, b.mode) and a.start <= b.end and b.start <= a.end
+                    and (not a.track_ids or not b.track_ids or bool(set(a.track_ids) & set(b.track_ids))))
         if a.start - b.end > self.merge_gap_sec or b.start - a.end > self.merge_gap_sec:
             return False
         return not a.track_ids or not b.track_ids or bool(set(a.track_ids) & set(b.track_ids))

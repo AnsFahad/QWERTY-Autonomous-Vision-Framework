@@ -131,6 +131,11 @@ class SemanticConfig:
     max_concurrent_calls: int = 2
     drain_timeout_sec: float = 120.0
     verify_wait_sec: float = 30.0
+    # Recorded files can wait for the VLM, so their scans are kept instead of dropped. Each queued scan holds
+    # its four tiles (about 6 MB at 1080p), so this bounds the memory a stalled VLM can tie up.
+    file_scan_queue_size: int = 100
+    file_scan_wait_sec: float = 60.0  # a scan from a recorded file waits this long for a call slot
+    file_drain_sec_per_scan: float = 10.0  # extra time at the end of a recorded file, per scan still waiting
     ring_long_side: int = 960
     ring_fps: float = 8.0
     semantic_merge_factor: float = 1.5
