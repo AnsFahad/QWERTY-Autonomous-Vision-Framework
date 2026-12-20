@@ -306,3 +306,9 @@ def test_an_unreadable_reply_degrades_and_bills_the_reservation(stub):
     r = _ask(vlm)
     assert (r.value, r.error) == (None, "invalid_output")
     assert _reserved(vlm) == 0 and vlm.stats()["spent_usd"] == pytest.approx(reserve)
+
+
+def test_an_api_error_logs_its_code_and_status(stub, caplog):
+    stub.error = genai_errors.ServerError(503, {"error": {"code": 503, "message": "busy", "status": "UNAVAILABLE"}})
+    assert _ask(_vlm(stub)).error == "api_error:ServerError"
+    assert "503 UNAVAILABLE" in caplog.text

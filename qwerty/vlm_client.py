@@ -472,6 +472,7 @@ class VLMClient:
             if isinstance(exc, (anthropic.APIStatusError, anthropic.APIConnectionError)):
                 return f"api_error:{type(exc).__name__}"
         if genai_errors is not None and isinstance(exc, genai_errors.APIError):
+            log.warning("VLM API error: %s %s", exc.code, exc.status)
             return "api_error:RateLimitError" if exc.code == 429 else f"api_error:{type(exc).__name__}"
         if isinstance(exc, httpx.TimeoutException):
             return "timeout"
