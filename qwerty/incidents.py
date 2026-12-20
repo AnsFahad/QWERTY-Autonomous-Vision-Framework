@@ -39,6 +39,16 @@ CSV_FIELDS = [
     "wall_clock", "snapshot_paths", "montage_path",
 ]
 _FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+# Event names that mean the same kind of event; a scan label naming one word of a family belongs to it.
+EVENT_FAMILIES = (
+    ("collision", "crash", "accident", "impact"),
+    ("fight", "assault", "attack", "violence", "brawl", "altercation"),
+)
+
+
+def _family(label: str) -> int | None:
+    text = label.lower()
+    return next((n for n, words in enumerate(EVENT_FAMILIES) if any(w in text for w in words)), None)
 
 
 def _score(v: IncidentVerdict) -> float:
@@ -295,8 +305,13 @@ class IncidentLog:
 
     def _same_mode_match(self, a: _Episode, b: _Episode) -> bool:
         gap = self._gap(a.mode)
-        return (a.anomaly_type.lower() == b.anomaly_type.lower() and a.track_ids == b.track_ids
-                and a.start - b.end <= gap and b.start - a.end <= gap)
+        if (a.anomaly_type.lower() == b.anomaly_type.lower() and a.track_ids == b.track_ids
+                and a.start - b.end <= gap and b.start - a.end <= gap):
+            return True
+        # Untracked scans that overlap in time and name the same kind of event ("fight", "attack") are one event.
+        return (a.mode == "semantic_action" and not a.track_ids and not b.track_ids
+                and a.start <= b.end and b.start <= a.end
+                and _family(a.anomaly_type) is not None and _family(a.anomaly_type) == _family(b.anomaly_type))
 
     def _cross_match(self, a: _Episode, b: _Episode) -> bool:
         if a.anomaly_type.lower() != b.anomaly_type.lower():

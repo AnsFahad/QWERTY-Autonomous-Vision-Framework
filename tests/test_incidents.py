@@ -175,6 +175,22 @@ def test_same_mode_merge_needs_same_type_tracks_and_gap(tmp_path):
     assert len(L3.finalise()) == 2  # 6 s apart, out of order: still separate
 
 
+def test_overlapping_scans_of_one_event_family_merge(tmp_path):
+    # A real fight run: the scan model named part of the same fight "attack".
+    L = log(tmp_path, gap=2.0, sem_gap=3.0)
+    L.add(result(mode="semantic_action", label="fight", tracks=(), t=2.08, start=2.08, end=17.92, conf=0.8,
+                 strip_n=4))
+    L.add(result(mode="semantic_action", label="attack", tracks=(), t=6.08, start=6.08, end=8.0, conf=0.7,
+                 strip_n=4))
+    incs = L.finalise()
+    assert [(i.start_sec, i.end_sec, i.verdict.anomaly_type) for i in incs] == [(2.08, 17.92, "fight")]
+    # Same family but apart in time: two events.
+    L2 = log(tmp_path / "b", gap=2.0, sem_gap=3.0)
+    L2.add(result(mode="semantic_action", label="fight", tracks=(), t=2.0, start=2.0, end=4.0, strip_n=4))
+    L2.add(result(mode="semantic_action", label="assault", tracks=(), t=5.0, start=5.0, end=7.0, strip_n=4))
+    assert len(L2.finalise()) == 2
+
+
 def test_peak_is_highest_confidence_times_severity(tmp_path):
     L = log(tmp_path)
     L.add(result(t=5.0, conf=0.9, severity="low"))
