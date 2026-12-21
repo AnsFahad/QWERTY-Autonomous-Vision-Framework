@@ -30,7 +30,8 @@ _META_KEYS = {"transformers_version", "architectures", "id2label", "label2id", "
               "model_type", "return_dict", "output_hidden_states", "output_attentions", "chunk_size_feed_forward",
               "is_encoder_decoder", "problem_type"}
 NOTICE = """\
-Installed the dashcam crash model.
+Installed the dashcam crash model. It is off by default; set QWERTY_CRASH_MODEL=1 to use it.
+It finds crashes that involve the camera car, but raises many false alarms on normal driving (see README).
   BADAS-Open, (c) Nexar, Apache License 2.0 - https://huggingface.co/nexar-ai/BADAS-Open
   V-JEPA 2 ViT-L encoder, (c) Meta Platforms, MIT License - https://huggingface.co/facebook/vjepa2-vitl-fpc16-256-ssv2
 QWERTY uses it for searching recorded footage after the fact. It is not a certified driver-assistance system.

@@ -6,6 +6,7 @@ import numpy as np
 import pytest
 
 from conftest import FakePerception
+from qwerty.config import CrashModelConfig
 from qwerty.orchestrator import SearchRequest, run_search, run_warnings
 from test_orchestrator import cfg, collision_script, write_clip
 
@@ -32,6 +33,7 @@ def clip(tmp_path):
 def search(tmp_path, clip, prompt="car collision", camera="dashcam", model=None, **kw):
     c = cfg(tmp_path, local_only=True)
     c.fast.camera_mode = camera
+    c.crash.enabled = True
     for k, v in kw.items():
         setattr(c.crash, k, v)
     return run_search(SearchRequest(video=str(clip), prompt=prompt), c,
@@ -77,6 +79,24 @@ def test_cctv_and_non_collision_searches_never_use_the_model(tmp_path, clip):
         assert not m.loaded and m.windows == 0
         assert res.summary["crash_model"]["status"] == "not_requested"
         assert not any("crash model" in w for w in run_warnings(res.summary, res.incidents))
+
+
+def test_model_is_off_until_it_is_switched_on(tmp_path, clip, monkeypatch):
+    monkeypatch.delenv("QWERTY_CRASH_MODEL", raising=False)
+    c = cfg(tmp_path, local_only=True)
+    c.fast.camera_mode = "dashcam"
+    m = FakeCrashModel()
+    res = run_search(SearchRequest(video=str(clip), prompt="car collision"), c,
+                     perception=FakePerception(collision_script()), crash_model=m)
+    assert not m.loaded and m.windows == 0
+    assert len([i for i in res.incidents if i.verdict.mode == "fast_rule"]) == 1
+    assert not any("crash model" in w for w in run_warnings(res.summary, res.incidents))
+
+
+@pytest.mark.parametrize("value,on", [("1", True), ("true", True), ("ON", True), ("0", False), ("", False), ("no", False)])
+def test_environment_switch(monkeypatch, value, on):
+    monkeypatch.setenv("QWERTY_CRASH_MODEL", value)
+    assert CrashModelConfig().enabled is on
 
 
 def test_disabled_in_config_means_the_rule(tmp_path, clip):

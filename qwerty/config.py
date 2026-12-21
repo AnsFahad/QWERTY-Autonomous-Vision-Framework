@@ -165,9 +165,11 @@ class VLMConfig:
 
 @dataclass
 class CrashModelConfig:
-    """Optional dashcam crash model (scripts/fetch_crash_model.py). Used for dashcam collision searches when its
-    weights are installed; without them the deterministic collision rule runs as before."""
-    enabled: bool = True
+    """Optional dashcam crash model (scripts/fetch_crash_model.py). Off by default: on normal driving it still raises
+    over 200 false alarms per hour. When switched on and installed it replaces the collision rule in dashcam
+    collision searches; otherwise the rule runs as before."""
+    enabled: bool = field(default_factory=lambda: os.environ.get("QWERTY_CRASH_MODEL", "").strip().lower()
+                          in ("1", "true", "yes", "on"))
     weights: str = field(default_factory=lambda: os.environ.get("QWERTY_CRASH_WEIGHTS")
                          or os.path.join("models_cache", "crash_badas_open.safetensors"))
     threshold: float = 0.8  # window probability that raises an alarm
