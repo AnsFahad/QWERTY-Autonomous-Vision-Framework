@@ -431,3 +431,12 @@ def test_job_status_carries_run_warnings(tmp_path):
     assert body["status"] == "done"
     assert body["warnings"][0].startswith("The VLM could not read the prompt (api_error:RateLimitError)")
     assert "4 of 4 scans got no answer, so part of the video was not checked." in body["warnings"]
+
+
+def test_keep_rejected_option_turns_verification_off_for_that_job(tmp_path):
+    runner = Runner()
+    with make_client(tmp_path, runner) as client:
+        done_job(client, keep_rejected="on")
+        done_job(client)
+        assert submit(client, keep_rejected="maybe").status_code == 422
+    assert [c.vlm.require_verification for c in runner.configs] == [False, True]

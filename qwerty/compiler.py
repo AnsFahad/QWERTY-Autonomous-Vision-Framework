@@ -68,6 +68,8 @@ BAG_CLASSES = ["backpack", "handbag", "suitcase"]
 COLLISION_WORDS = ["collision", "crash", "accident", "collide"]
 HELMET_WORDS = ["helmet", "hard hat"]
 ZONE_WORDS = ["restricted", "trespass", "no-go", "no go", "zone"]
+PERSON_WORDS = ["person", "people", "someone", "pedestrian", "intruder", "man", "woman", "worker", "human"]
+COUNT_PHRASES = [r"how many", r"count(?:ing)?\b", r"number of", r"total (?:of|number)"]
 ABANDON_WORDS = ["abandon", "unattended", "left behind"]
 BAG_WORDS = ["bag", "backpack", "suitcase", "luggage"]
 # Behaviour keyword -> event label noun.
@@ -119,6 +121,22 @@ class _Text:
         return re.search(r"(?<!\S)" + re.escape(name) + r"(?:s|es)?(?!\S)", self.joined) is not None
 
 
+def asks_for_count(prompt: str) -> bool:
+    """True when the prompt asks for a number ("how many cars"); a search lists moments and does not count."""
+    text = " ".join(_WORD_RE.findall(prompt.lower()))
+    return any(re.search(r"(?<!\S)" + phrase, text) for phrase in COUNT_PHRASES)
+
+
+def _zone_subjects(text: _Text) -> list[str]:
+    """Who a zone prompt is about: the vehicles it names ("vehicle" means all of them), people when it names
+    them, and people when it names neither."""
+    vehicles = list(VEHICLES) if text.has("vehicle") else [v for v in VEHICLES if text.names(v)]
+    people = any(text.names(w) for w in PERSON_WORDS) or text.has("trespass") or text.has("intruder")
+    if vehicles and not people:
+        return vehicles
+    return (["person"] if people or not vehicles else []) + vehicles
+
+
 class _PlanBuilder:
     def __init__(self) -> None:
         self.classes: list[str] = []
@@ -157,9 +175,11 @@ def keyword_plan(prompt: str, zones: Sequence[str] = ()) -> DetectionPlan:
     if zone_kw is not None:
         if not zones:
             raise MissingZoneError(zone_kw)
-        b.add_classes(["person"])
-        for z in zones:
-            b.rules.append(FastRule(type="zone_entry", subject="person", zone=z, label="zone entry"))
+        subjects = _zone_subjects(text)
+        b.add_classes(subjects)
+        for subject in subjects:
+            for z in zones:
+                b.rules.append(FastRule(type="zone_entry", subject=subject, zone=z, label="zone entry"))
         b.add_label("zone entry")
 
     if any(text.has(k) for k in ABANDON_WORDS) and any(text.has(k) for k in BAG_WORDS):

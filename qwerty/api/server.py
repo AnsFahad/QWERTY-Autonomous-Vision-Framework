@@ -402,7 +402,8 @@ def create_app(runner: Callable = run_search, cfg_factory: Callable[[], SearchCo
                    ref_hint: Annotated[str | None, Form()] = None,
                    zones: Annotated[str | None, Form()] = None,
                    preset: Annotated[str, Form()] = "balanced",
-                   camera: Annotated[str | None, Form()] = None) -> dict:
+                   camera: Annotated[str | None, Form()] = None,
+                   keep_rejected: Annotated[bool, Form()] = False) -> dict:
         if jobs.queued() >= MAX_QUEUED_JOBS:
             raise HTTPException(429, f"the job queue is full ({MAX_QUEUED_JOBS} waiting); try again later")
         prompt = (prompt or "").strip() or None
@@ -424,6 +425,8 @@ def create_app(runner: Callable = run_search, cfg_factory: Callable[[], SearchCo
         cfg.out_dir = str(runs_dir)
         if camera:
             cfg.fast.camera_mode = camera
+        if keep_rejected:
+            cfg.vlm.require_verification = False  # alarms the VLM rejects stay in the results, marked unverified
         if video_url:
             if not allow_url:
                 raise _invalid("video_url is disabled on this server; upload the file instead")

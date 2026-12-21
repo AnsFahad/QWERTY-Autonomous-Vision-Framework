@@ -58,6 +58,7 @@ function formData() {
     const value = form.elements[name].value.trim();
     if (value) data.append(name, value);
   }
+  if (form.elements.keep_rejected.checked) data.append("keep_rejected", "on");
   return data;
 }
 
