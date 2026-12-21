@@ -1,0 +1,4 @@
+# Optional: the dashcam crash model (scripts/fetch_crash_model.py). The app runs without these.
+transformers>=4.53,<6
+safetensors>=0.4
+huggingface_hub>=0.30

@@ -60,6 +60,12 @@ def _result(value: Any, error: str | None) -> VLMResult:
                      input_tokens=0, output_tokens=0, cost_usd=0.0, latency_sec=0.0)
 
 
+@pytest.fixture(autouse=True)
+def _no_installed_crash_model(monkeypatch, tmp_path_factory):
+    """Tests never pick up crash model weights installed on this machine; they inject a model when needed."""
+    monkeypatch.setenv("QWERTY_CRASH_WEIGHTS", str(tmp_path_factory.getbasetemp() / "no_crash_model.safetensors"))
+
+
 @pytest.fixture
 def fake_vlm() -> FakeVLM:
     return FakeVLM()

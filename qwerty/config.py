@@ -164,12 +164,32 @@ class VLMConfig:
 
 
 @dataclass
+class CrashModelConfig:
+    """Optional dashcam crash model (scripts/fetch_crash_model.py). Off by default: on normal driving it still raises
+    over 200 false alarms per hour. When switched on and installed it replaces the collision rule in dashcam
+    collision searches; otherwise the rule runs as before."""
+    enabled: bool = field(default_factory=lambda: os.environ.get("QWERTY_CRASH_MODEL", "").strip().lower()
+                          in ("1", "true", "yes", "on"))
+    weights: str = field(default_factory=lambda: os.environ.get("QWERTY_CRASH_WEIGHTS")
+                         or os.path.join("models_cache", "crash_badas_open.safetensors"))
+    threshold: float = 0.8  # window probability that raises an alarm
+    stride_sec: float = 0.5  # one 2 s window scored every this many seconds
+    batch: int = 4
+    queue_size: int = 8  # windows waiting for the model; a live source drops beyond this
+    file_wait_sec: float = 60.0  # a recorded file waits this long for a slot instead of dropping
+    merge_sec: float = 3.0  # alarms closer than this are one incident
+    half: bool = True  # fp16 on CUDA
+    keep_sec: float = 12.0  # recent frames kept for snapshots
+
+
+@dataclass
 class SearchConfig:
     base: QwertyConfig = field(default_factory=QwertyConfig)
     fast: FastPathConfig = field(default_factory=FastPathConfig)
     matcher: MatcherConfig = field(default_factory=MatcherConfig)
     semantic: SemanticConfig = field(default_factory=SemanticConfig)
     vlm: VLMConfig = field(default_factory=VLMConfig)
+    crash: CrashModelConfig = field(default_factory=CrashModelConfig)
     merge_gap_sec: float = 2.0
     process_fps: float = 30.0
     offline_only: bool = False

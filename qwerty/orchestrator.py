@@ -1,7 +1,9 @@
 """One search run: video + prompt and/or reference photo -> incidents and reports.
 
 The per-frame loop runs perception, the fast rules (Mode A), the photo
-matcher (Mode B) and feeds the semantic worker (Mode C). VLM calls happen
+matcher (Mode B) and feeds the semantic worker (Mode C). A dashcam collision
+search uses the optional crash model in place of the collision rule when it is
+switched on and installed (see qwerty/crash_lane.py). VLM calls happen
 only on worker threads; the loop just enqueues work and collects finished
 results. Whatever happens (end of video, error, Ctrl+C), the ``finally``
 block drains the worker and writes every report.
@@ -24,6 +26,7 @@ import numpy as np
 
 from qwerty.compiler import compile_prompt, keyword_plan
 from qwerty.config import SearchConfig
+from qwerty.crash_lane import CrashLane
 from qwerty.fast_path import Candidate, EpisodeUpdate, FastPath
 from qwerty.incidents import IncidentLog
 from qwerty.schemas import DetectionPlan, Incident
@@ -87,9 +90,29 @@ def _unverified(c: Candidate, plan: DetectionPlan, error: str):
     return map_result(job, VLMResult(None, error, None, None, 0, 0, 0.0, 0.0), plan, True)
 
 
+def _crash_model(cfg: SearchConfig, plan: DetectionPlan, model) -> tuple[object | None, str]:
+    """The crash model to use for this run, or None with the reason (the collision rule then runs as before)."""
+    if cfg.fast.camera_mode != "dashcam" or not any(r.type == "collision_ttc" for r in plan.fast_rules):
+        return None, "not_requested"
+    if not cfg.crash.enabled:
+        return None, "disabled"
+    if model is None:
+        from qwerty.models.crash_model import CrashModel, crash_model_status
+        status = crash_model_status(cfg.crash.weights)
+        if status is not None:
+            return None, status
+        model = CrashModel(cfg.crash.weights, device=cfg.base.yolo.device, half=cfg.crash.half)
+    try:
+        model.load()
+    except Exception as e:  # a model that cannot load must not stop the search
+        log.warning("crash model could not load; using the collision rule: %s", e)
+        return None, f"failed: {type(e).__name__}: {e}"
+    return model, "on"
+
+
 def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=None, embedder=None,
                on_incident: Callable[[Incident], None] | None = None,
-               progress: Callable[[int, int | None], None] | None = None) -> SearchResult:
+               progress: Callable[[int, int | None], None] | None = None, crash_model=None) -> SearchResult:
     # 1. validate and open the source
     if not (request.prompt and request.prompt.strip()) and not request.ref_image:
         raise ValueError("a prompt or a reference image (ref_image) is required")
@@ -145,7 +168,15 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
     candidates: list[Candidate] = []
     episodes: list[EpisodeUpdate] = []
     worker = None
+    crash = None
     try:
+        model, crash_status = _crash_model(cfg, plan, crash_model)
+        fast_plan = plan
+        if model is not None:
+            fast_plan = plan.model_copy(update={"fast_rules": [r for r in plan.fast_rules if r.type != "collision_ttc"]})
+            crash = CrashLane(cfg.crash, model, recorded=not source.is_live)
+            crash.start()
+        log.info("crash model: %s", crash_status)
         built_perception = perception is None
         if built_perception:
             from qwerty.perception import Perception
@@ -153,7 +184,7 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
             if cfg.fast.tracker == "bytetrack":
                 from qwerty.tracking.stitcher import IdStitcher
                 perception.stitcher = IdStitcher()
-        fast = FastPath(cfg, plan, request.zones, perception, candidates.append, episodes.append)
+        fast = FastPath(cfg, fast_plan, request.zones, perception, candidates.append, episodes.append)
         fast.timer = timer
         fast.configure(source.width, source.height, source.process_fps)
         matcher = None
@@ -169,6 +200,8 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
     except BaseException:
         if worker is not None:
             worker.stop()
+        if crash is not None:
+            crash.stop()
         source.close()
         logging.getLogger("qwerty").removeHandler(handler)
         handler.close()
@@ -182,6 +215,10 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
         est_total = min(est_total, request.max_frames) if est_total else request.max_frames
 
     def route() -> None:
+        if crash is not None:
+            new, ups = crash.poll()
+            candidates.extend(new)
+            episodes.extend(ups)
         while candidates:
             c = candidates.pop(0)
             if c.mode == "visual_match" and not (c.needs_vlm or cfg.matcher.verify_matches):
@@ -221,6 +258,9 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
             if matcher is not None:
                 with timer.stage("matcher"):
                     matcher.update(tf, tracks)
+            if crash is not None:
+                with timer.stage("crash"):
+                    crash.observe(tf)
             with timer.stage("semantic"):
                 worker.observe(tf, tracks)
             with timer.stage("results"):
@@ -249,11 +289,17 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
                 fast.flush(last_tf)
                 if matcher is not None:
                     matcher.close_all(last_tf)
+            if crash is not None:
+                new, ups = crash.finish(LIVE_DRAIN_SEC if source.is_live else cfg.semantic.drain_timeout_sec)
+                candidates.extend(new)
+                episodes.extend(ups)
             route()
             worker.drain(LIVE_DRAIN_SEC if source.is_live else worker.drain_budget())
             route()
         finally:
             worker.stop()
+            if crash is not None:
+                crash.stop()
             source.close()
             if writer is not None:
                 writer.close()
@@ -267,6 +313,7 @@ def run_search(request: SearchRequest, cfg: SearchConfig, vlm=None, perception=N
             elapsed = max(1e-9, time.perf_counter() - wall0)
             summary = _summary(frames, first_t, last_tf, source, timer, active_vlm, worker, plan, state, interrupted,
                                elapsed)
+            summary["crash_model"] = {"status": crash_status, **(crash.stats if crash is not None else {})}
             incident_log.write_reports(summary)
             summary.update(incidents=len(incidents), rejected=incident_log.rejected)
             if progress is not None:
@@ -311,6 +358,27 @@ def run_warnings(summary: dict, incidents=()) -> list[str]:
     for cause, n in causes.items():
         noun = "incident" if n == 1 else "incidents"
         out.append(f"{n} {noun} could not be checked by the VLM ({cause}).")
+    out += _crash_warnings(summary.get("crash_model") or {})
+    return out
+
+
+def _crash_warnings(crash: dict) -> list[str]:
+    status = crash.get("status") or "not_requested"
+    rule = "so the simpler collision rule was used; it raises many false alarms on dashcam video."
+    if status == "not_installed":
+        return [f"The dashcam crash model is not installed, {rule} "
+                "Run scripts/fetch_crash_model.py to install it."]
+    if status == "missing_dependency":
+        return [f"The dashcam crash model needs extra packages (pip install -r requirements-crash.txt), {rule}"]
+    if status.startswith("failed"):
+        return [f"The dashcam crash model could not run ({status[len('failed: '):]}), {rule}"]
+    out = []
+    if crash.get("error"):
+        out.append(f"The dashcam crash model stopped ({crash['error']}), so the rest of the video "
+                   "was not checked for crashes.")
+    if crash.get("windows_dropped"):
+        out.append(f"{crash['windows_dropped']} crash-model windows were skipped because the model fell behind "
+                   "the live video.")
     return out
 
 

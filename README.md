@@ -347,6 +347,8 @@ folders):
 | `QWERTY_VLM_MODEL`           | default model       | VLM model id; an id starting with `gemini` selects Google            |
 | `QWERTY_VLM_FALLBACK_MODEL`  | (none)              | Asked once when the first model is rate-limited, down or times out   |
 | `QWERTY_API_TOKEN`           | (none)              | Bearer token for the jobs API; without it, only localhost is served  |
+| `QWERTY_CRASH_MODEL`         | off                 | `1` uses the optional dashcam crash model instead of the collision rule |
+| `QWERTY_CRASH_WEIGHTS`       | `models_cache/crash_badas_open.safetensors` | Crash model weights file                     |
 
 Main command-line options of `scripts/qwerty_search.py`:
 
@@ -483,7 +485,45 @@ fixed-camera clips of fights, theft, a road accident and normal scenes):
 into the camera car is invisible to the collision rule, and near misses look like normal traffic.
 Use `--camera cctv` footage for collision search where you can.
 
-Other limitations:
+QWERTY searches recorded footage after the fact. It is not a certified driver-assistance or
+collision-warning system; do not use it to make driving decisions.
+
+### Optional dashcam crash model (experimental, off by default)
+
+[BADAS-Open](https://huggingface.co/nexar-ai/BADAS-Open) scores two-second windows of dashcam video
+for crash risk. It finds crashes that involve the camera car, which the collision rule mostly
+misses, but **both raise far too many false alarms to be left unattended**. Treat every alarm as
+something to look at, not as a finding.
+
+| Test footage                                      | Measure                | Collision rule | Crash model   |
+| ------------------------------------------------- | ---------------------- | -------------- | ------------- |
+| Normal US driving (BDD100K, 50 clips, 33 min)     | false alarms per hour  | 458            | 237           |
+| Crashes in Taiwan (DAD, 165 clips)                | recall                 | 0.62           | 0.61          |
+| DAD crashes that involve the camera car (13)      | recall                 | 0.38           | 1.00          |
+| Nexar test clips (120 crash, 120 normal)          | recall                 | 0.87           | 0.90          |
+| Nexar test clips (120 crash, 120 normal)          | false alarms per hour  | 173            | 220           |
+
+Crash model threshold 0.8, one window every 0.5 s, about 1.2 GB of GPU memory. The clips are short,
+so a detector that fires this often also hits many crashes by luck.
+
+```bash
+pip install -r requirements-crash.txt
+python scripts/fetch_crash_model.py     # 4 GB download; accept the model's terms on Hugging Face first
+QWERTY_CRASH_MODEL=1 python scripts/qwerty_search.py --video drive.mp4 --camera dashcam --prompt "car collision" --local-only
+```
+
+In PowerShell, set the switch first with `$env:QWERTY_CRASH_MODEL = "1"`. If the model is switched
+on but cannot run, the collision rule is used and the run prints a warning.
+
+With VLM checking on, the VLM can reject a correct crash-model alarm when the impact itself is not
+clear in the frames it sees. Use `--local-only` or `--no-verify` to keep every alarm; rejected ones
+are listed in `rejected.jsonl` in the run folder.
+
+Credits: BADAS-Open, © Nexar, Apache License 2.0; V-JEPA 2 encoder, © Meta Platforms, MIT License.
+Evaluated with the Nexar dataset: Moura, Daniel C., and Zvitia, Orly. "Nexar Collison Dataset."
+Hugging Face, 2025, <https://huggingface.co/datasets/nexar-ai/nexar_collision_prediction>.
+
+### Other limitations
 
 - Depth comes from a monocular model and is unreliable beyond about 50 m. The dashcam collision
   rule ignores pairs whose depth is saturated, so far-off collisions are not reported in that
@@ -513,6 +553,7 @@ Other limitations:
 | `scripts/qwerty_search.py`               | v2 incident search (command line)                                         |
 | `scripts/evaluate.py`                    | Score a run against labelled events: precision, recall, F1, time error    |
 | `scripts/make_eval_clips.py`             | Write the synthetic collision clip and its ground truth                   |
+| `scripts/fetch_crash_model.py`           | Download and install the optional dashcam crash model                     |
 | `scripts/build_cpp.ps1`                  | Build the C++ core (MSYS2 UCRT64 GCC)                                     |
 | `scripts/detect_collisions.py`           | v1: car-to-car collision timestamps                                       |
 | `scripts/run_live.py`                    | v1: live inference with the HUD                                           |
