@@ -515,6 +515,10 @@ QWERTY_CRASH_MODEL=1 python scripts/qwerty_search.py --video drive.mp4 --camera 
 In PowerShell, set the switch first with `$env:QWERTY_CRASH_MODEL = "1"`. If the model is switched
 on but cannot run, the collision rule is used and the run prints a warning.
 
+With VLM checking on, the VLM can reject a correct crash-model alarm when the impact itself is not
+clear in the frames it sees. Use `--local-only` or `--no-verify` to keep every alarm; rejected ones
+are listed in `rejected.jsonl` in the run folder.
+
 Credits: BADAS-Open, © Nexar, Apache License 2.0; V-JEPA 2 encoder, © Meta Platforms, MIT License.
 Evaluated with the Nexar dataset: Moura, Daniel C., and Zvitia, Orly. "Nexar Collison Dataset."
 Hugging Face, 2025, <https://huggingface.co/datasets/nexar-ai/nexar_collision_prediction>.
