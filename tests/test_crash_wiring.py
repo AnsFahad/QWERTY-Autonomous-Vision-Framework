@@ -12,7 +12,7 @@ from test_orchestrator import cfg, collision_script, write_clip
 
 
 class FakeCrashModel:
-    def __init__(self, p=0.95, fail_load=False):
+    def __init__(self, p=0.99, fail_load=False):
         self.p, self.fail_load, self.loaded, self.windows = p, fail_load, False, 0
 
     def load(self):

@@ -4,6 +4,8 @@ high scores into collision candidates.
 The frame loop only samples frames at 8 fps, keeps a 224 x 224 copy and hands full windows to a bounded queue:
 a live source drops a window when the queue is full, a recorded file waits for a slot (file_wait_sec) so no
 window is lost. One worker thread batches windows, runs the model and posts (start, end, probability) back.
+Busy traffic can keep the score high for minutes, so each window is compared with the median of the last
+`baseline_sec` seconds (in log-odds): only a rise above the drive's own usual level counts as an alarm.
 `poll` (called on the loop's thread) turns consecutive windows above the threshold into one candidate - mode
 fast_rule, type collision, the whole frame boxed - plus an exit update for its episode, so the candidate goes
 through the same verification, fallback and incident merging as the deterministic rules.
@@ -12,10 +14,12 @@ A model failure is recorded in `stats["error"]` and the lane stops scoring; it n
 from __future__ import annotations
 
 import logging
+import math
 import queue
 import threading
 from collections import deque
 from dataclasses import dataclass
+from statistics import median
 
 import numpy as np
 
@@ -27,6 +31,12 @@ from qwerty.video_source import TimedFrame
 log = logging.getLogger(__name__)
 _EPS = 1e-6
 _STRIP_EVERY_SEC = 0.5
+_MIN_HISTORY = 4  # windows needed before the usual level is trusted
+
+
+def _logit(p: float) -> float:
+    p = min(max(p, 1e-4), 1 - 1e-4)
+    return math.log(p / (1 - p))
 
 
 @dataclass
@@ -35,6 +45,7 @@ class _Alarm:
     end: float
     peak_t: float
     peak_p: float
+    peak_rise: float
     frame_idx: int
     wall_clock: str | None
 
@@ -57,6 +68,7 @@ class CrashLane:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._alarm: _Alarm | None = None
+        self._history: deque[tuple[float, float]] = deque()  # (window end, log-odds), for the usual level
         self._serial = 0
         self.stats = {"windows_scored": 0, "windows_dropped": 0, "alarms": 0, "model_sec": 0.0, "error": None}
 
@@ -145,16 +157,28 @@ class CrashLane:
             except queue.Empty:
                 break
             a = self._alarm
-            if p >= self.cfg.threshold:
+            rise = self._rise(end, p)
+            if rise + _EPS >= _logit(self.cfg.threshold):
                 if a is None:
-                    self._alarm = _Alarm(start, end, end, p, idx, wall)
+                    self._alarm = _Alarm(start, end, end, p, rise, idx, wall)
                 else:
                     a.end = end
-                    if p > a.peak_p:
-                        a.peak_t, a.peak_p, a.frame_idx, a.wall_clock = end, p, idx, wall
+                    if rise > a.peak_rise:
+                        a.peak_t, a.peak_p, a.peak_rise, a.frame_idx, a.wall_clock = end, p, rise, idx, wall
             elif a is not None and end - a.end >= self.cfg.merge_sec:
                 self._close(cands, updates)
         return cands, updates
+
+    def _rise(self, end: float, p: float) -> float:
+        """The window's log-odds above the drive's usual level. A quiet drive (median below 0.5) subtracts nothing."""
+        z = _logit(p)
+        if self.cfg.baseline_sec <= 0:
+            return z
+        while self._history and self._history[0][0] < end - self.cfg.baseline_sec:
+            self._history.popleft()
+        usual = median(h[1] for h in self._history) if len(self._history) >= _MIN_HISTORY else 0.0
+        self._history.append((end, z))
+        return z - max(usual, 0.0)
 
     def finish(self, timeout: float) -> tuple[list[Candidate], list[EpisodeUpdate]]:
         """Wait (up to `timeout`) for windows still with the model, then report every alarm, open ones too."""
