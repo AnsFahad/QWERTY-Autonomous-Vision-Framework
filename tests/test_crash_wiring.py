@@ -81,19 +81,19 @@ def test_cctv_and_non_collision_searches_never_use_the_model(tmp_path, clip):
         assert not any("crash model" in w for w in run_warnings(res.summary, res.incidents))
 
 
-def test_model_is_off_until_it_is_switched_on(tmp_path, clip, monkeypatch):
+def test_model_is_used_by_default(tmp_path, clip, monkeypatch):
     monkeypatch.delenv("QWERTY_CRASH_MODEL", raising=False)
     c = cfg(tmp_path, local_only=True)
     c.fast.camera_mode = "dashcam"
     m = FakeCrashModel()
     res = run_search(SearchRequest(video=str(clip), prompt="car collision"), c,
                      perception=FakePerception(collision_script()), crash_model=m)
-    assert not m.loaded and m.windows == 0
-    assert len([i for i in res.incidents if i.verdict.mode == "fast_rule"]) == 1
-    assert not any("crash model" in w for w in run_warnings(res.summary, res.incidents))
+    assert m.loaded and m.windows > 0
+    assert ["crash model" in i.detail for i in res.incidents] == [True]
 
 
-@pytest.mark.parametrize("value,on", [("1", True), ("true", True), ("ON", True), ("0", False), ("", False), ("no", False)])
+@pytest.mark.parametrize("value,on", [("1", True), ("true", True), ("", True), ("0", False), ("OFF", False), ("no", False),
+                                      (" false ", False)])
 def test_environment_switch(monkeypatch, value, on):
     monkeypatch.setenv("QWERTY_CRASH_MODEL", value)
     assert CrashModelConfig().enabled is on
