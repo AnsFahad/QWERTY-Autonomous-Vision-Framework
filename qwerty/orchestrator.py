@@ -2,8 +2,8 @@
 
 The per-frame loop runs perception, the fast rules (Mode A), the photo
 matcher (Mode B) and feeds the semantic worker (Mode C). A dashcam collision
-search uses the optional crash model in place of the collision rule when it is
-switched on and installed (see qwerty/crash_lane.py). VLM calls happen
+search uses the crash model in place of the collision rule once the model is
+installed (see qwerty/crash_lane.py). VLM calls happen
 only on worker threads; the loop just enqueues work and collects finished
 results. Whatever happens (end of video, error, Ctrl+C), the ``finally``
 block drains the worker and writes every report.
