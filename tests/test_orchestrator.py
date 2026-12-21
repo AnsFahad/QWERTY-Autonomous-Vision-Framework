@@ -412,3 +412,21 @@ def test_run_warnings_name_every_silent_degradation():
                               [unverified("verify_queue_full"), unverified("drain_timeout"), unverified("not_requested")])
     assert mixed == ["1 incident could not be checked by the VLM (the VLM was too busy).",
                      "1 incident could not be checked by the VLM (the run ended before the VLM answered)."]
+
+
+def test_run_warnings_are_one_calm_note_when_no_vlm_key_is_set():
+    off = {"plan_source": "keyword_fallback", "plan_source_reason": "unavailable:no_credentials", "scans": 5,
+           "failed_scans": 5, "dropped_scans": 0, "vlm_last_error": "unavailable:no_credentials"}
+    inc = _inc("unverified_deterministic_fallback", "not verified: unavailable:no_credentials")
+    assert orch.run_warnings(off, [inc, inc]) == [
+        "No VLM key was found, so only the local checks ran and every result is unverified."]
+    # A different failure next to it is still reported.
+    other = _inc("unverified_deterministic_fallback", "not verified: budget")
+    assert orch.run_warnings(off, [inc, other])[1:] == ["1 incident could not be checked by the VLM (budget)."]
+
+
+def test_run_warnings_say_the_search_does_not_count():
+    ok = {"plan_source": "llm", "plan_source_reason": "", "scans": 0, "failed_scans": 0, "dropped_scans": 0}
+    w = orch.run_warnings(ok | {"prompt": "how many cars are there in the video"})
+    assert len(w) == 1 and "does not count" in w[0]
+    assert orch.run_warnings(ok | {"prompt": "car collision"}) == []

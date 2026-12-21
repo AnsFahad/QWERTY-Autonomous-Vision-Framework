@@ -24,7 +24,7 @@ from typing import Callable
 import cv2
 import numpy as np
 
-from qwerty.compiler import compile_prompt, keyword_plan
+from qwerty.compiler import asks_for_count, compile_prompt, keyword_plan
 from qwerty.config import SearchConfig
 from qwerty.crash_lane import CrashLane
 from qwerty.fast_path import Candidate, EpisodeUpdate, FastPath
@@ -334,14 +334,21 @@ UNVERIFIED_TEXT = {"verify_queue_full": "the VLM was too busy",
                    "drain_timeout": "the run ended before the VLM answered"}
 
 
+NO_VLM_KEY = "unavailable:no_credentials"
+
+
 def run_warnings(summary: dict, incidents=()) -> list[str]:
     """Plain-language notes on everything that silently made a run weaker than asked."""
     out = []
     reason = summary.get("plan_source_reason") or ""
-    if summary.get("plan_source") == "keyword_fallback" and reason and reason != "local_only":
+    no_key = reason == NO_VLM_KEY
+    if no_key:
+        # One note instead of a warning per failed call: nothing was asked of the VLM at all.
+        out.append("No VLM key was found, so only the local checks ran and every result is unverified.")
+    elif summary.get("plan_source") == "keyword_fallback" and reason and reason != "local_only":
         out.append(f"The VLM could not read the prompt ({reason}), so a simpler keyword plan was used.")
     unchecked = summary.get("failed_scans", 0) + summary.get("dropped_scans", 0)
-    if unchecked:
+    if unchecked and not no_key:
         out.append(f"{unchecked} of {summary.get('scans', 0)} scans got no answer, "
                    "so part of the video was not checked.")
     # Each incident carries the reason it was not verified; the run's last error may be about another call.
@@ -351,13 +358,16 @@ def run_warnings(summary: dict, incidents=()) -> list[str]:
             continue
         text = inc.verdict.reasoning or ""
         error = text[len(UNVERIFIED_PREFIX):] if text.startswith(UNVERIFIED_PREFIX) else ""
-        if not error or error.split(":")[0] in UNVERIFIED_BY_CHOICE:
+        if not error or error.split(":")[0] in UNVERIFIED_BY_CHOICE or (no_key and error == NO_VLM_KEY):
             continue
         cause = UNVERIFIED_TEXT.get(error, error)
         causes[cause] = causes.get(cause, 0) + 1
     for cause, n in causes.items():
         noun = "incident" if n == 1 else "incidents"
         out.append(f"{n} {noun} could not be checked by the VLM ({cause}).")
+    if asks_for_count(summary.get("prompt") or ""):
+        out.append("This search lists moments and does not count: each row is one tracked object or event, "
+                   "so the number of rows is not a reliable total.")
     out += _crash_warnings(summary.get("crash_model") or {})
     return out
 
@@ -399,6 +409,7 @@ def _summary(frames, first_t, last_tf, source, timer, vlm, worker, plan, state, 
         "dropped_scans": wstats["dropped_scans"], "overflow_unverified": wstats["overflow_unverified"],
         "drain_unverified": wstats["drain_unverified"],
         "plan_source": plan.source, "plan_source_reason": plan.source_reason, "interrupted": interrupted,
+        "prompt": plan.prompt,
     }
 
 

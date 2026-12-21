@@ -75,3 +75,11 @@ def test_run_warnings_are_shown_as_text():
     js = (static / "app.js").read_text(encoding="utf-8")
     assert 'id="warnings"' in html
     assert "job.warnings" in js and "showWarnings" in js
+
+
+def test_page_can_keep_alarms_the_vlm_rejects():
+    static = Path(server.__file__).parent / "static"
+    html = (static / "index.html").read_text(encoding="utf-8")
+    js = (static / "app.js").read_text(encoding="utf-8")
+    assert re.search(r'<input[^>]*type="checkbox"[^>]*name="keep_rejected"|<input[^>]*name="keep_rejected"[^>]*type="checkbox"', html)
+    assert "keep_rejected" in js and ".checked" in js

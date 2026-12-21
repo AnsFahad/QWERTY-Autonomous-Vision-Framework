@@ -2,7 +2,7 @@
 
 import pytest
 
-from qwerty.compiler import COMPILER_SYSTEM, MissingZoneError, compile_prompt, keyword_plan
+from qwerty.compiler import COMPILER_SYSTEM, VEHICLES, MissingZoneError, asks_for_count, compile_prompt, keyword_plan
 from qwerty.config import VLMConfig
 from qwerty.schemas import CompiledPlan, FastRule, RuleType
 from qwerty.vlm_client import VLMResult
@@ -173,6 +173,31 @@ def test_fallback_unknown_words():
 
 def test_area_word_adds_no_zone_rule():
     assert not any(r.type == "zone_entry" for r in keyword_plan("cars entering the parking area").fast_rules)
+
+
+def test_vehicle_zone_prompt_watches_vehicles_not_people():
+    p = keyword_plan("vehicle enters the restricted zone", zones=["dock"])
+    zr = [r for r in p.fast_rules if r.type == "zone_entry"]
+    assert {r.subject for r in zr} == set(VEHICLES) and {r.zone for r in zr} == {"dock"}
+    assert p.yolo_classes == VEHICLES
+
+
+def test_named_vehicle_zone_prompt_watches_only_that_vehicle():
+    p = keyword_plan("car entering the restricted zone", zones=["dock"])
+    assert [(r.type, r.subject, r.zone) for r in p.fast_rules] == [("zone_entry", "car", "dock")]
+    assert p.yolo_classes == ["car"]
+
+
+def test_zone_prompt_naming_people_and_vehicles_watches_both():
+    p = keyword_plan("a person or a truck in the restricted zone", zones=["dock"])
+    assert {r.subject for r in p.fast_rules if r.type == "zone_entry"} == {"person", "truck"}
+
+
+def test_counting_prompts_are_recognised():
+    for prompt in ("how many cars are there in the video", "Count the people", "total number of trucks"):
+        assert asks_for_count(prompt), prompt
+    for prompt in ("car collision", "a red car", "a fight at the counter", "a number plate"):
+        assert not asks_for_count(prompt), prompt
 
 
 def test_zone_prompt_without_zone_raises():
