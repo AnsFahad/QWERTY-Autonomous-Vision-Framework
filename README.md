@@ -498,14 +498,20 @@ something to look at, not as a finding.
 
 | Test footage                                      | Measure                | Collision rule | Crash model   |
 | ------------------------------------------------- | ---------------------- | -------------- | ------------- |
-| Normal US driving (BDD100K, 50 clips, 33 min)     | false alarms per hour  | 458            | 237           |
-| Crashes in Taiwan (DAD, 165 clips)                | recall                 | 0.62           | 0.61          |
+| Normal US driving (BDD100K, 50 clips, 33 min)     | false alarms per hour  | 458            | 89            |
+| Crashes in Taiwan (DAD, 165 clips)                | recall                 | 0.62           | 0.36          |
 | DAD crashes that involve the camera car (13)      | recall                 | 0.38           | 1.00          |
-| Nexar test clips (120 crash, 120 normal)          | recall                 | 0.87           | 0.90          |
-| Nexar test clips (120 crash, 120 normal)          | false alarms per hour  | 173            | 220           |
+| Nexar test clips (120 crash, 120 normal)          | recall                 | 0.87           | 0.79          |
+| Nexar test clips (120 crash, 120 normal)          | false alarms per hour  | 173            | 108           |
 
-Crash model threshold 0.8, one window every 0.5 s, about 1.2 GB of GPU memory. The clips are short,
-so a detector that fires this often also hits many crashes by luck.
+Alarms are counted as the app reports them, joined when less than 3 s apart. Busy traffic can keep
+the score high for minutes, so a window raises an alarm only when it rises clearly above the usual
+level of the last 20 s (`threshold` 0.95 and `baseline_sec` 20 in `CrashModelConfig`). This favours
+crashes that involve the camera car: the model misses most crashes between other cars. A lower
+threshold finds more of them and raises more false alarms (0.8 with no baseline: recall 0.61 on DAD,
+174 false alarms per hour on normal driving). These settings were chosen partly on the same clips, so
+expect somewhat worse results on your own footage. The clips are short, so a detector that fires often
+also hits some crashes by luck. The model uses about 1.2 GB of GPU memory.
 
 ```bash
 pip install -r requirements-crash.txt

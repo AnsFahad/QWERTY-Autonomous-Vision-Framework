@@ -40,7 +40,7 @@ def run(lane, src):
 
 
 def cfg(**kw):
-    c = CrashModelConfig(threshold=0.8, stride_sec=0.5, batch=4, queue_size=8, merge_sec=3.0)
+    c = CrashModelConfig(threshold=0.8, stride_sec=0.5, batch=4, queue_size=8, merge_sec=3.0, baseline_sec=0.0)
     for k, v in kw.items():
         setattr(c, k, v)
     return c
@@ -157,3 +157,36 @@ def test_model_failure_is_reported_and_never_raises():
     assert cands == []
     assert "CUDA out of memory" in lane.stats["error"]
     assert m.calls == 1  # the lane stops calling a failed model
+
+
+def _alarm_times(probs, seconds, **kw):
+    lane = CrashLane(cfg(threshold=0.95, **kw), FakeModel(probs), recorded=True); lane.start()
+    cands, _ = run(lane, frames(seconds))
+    lane.stop()
+    return cands
+
+
+def test_scores_that_are_always_high_do_not_keep_raising_alarms():
+    busy = [0.1] + [0.9] * 11 + [0.97] * 8  # busy traffic: a small rise over an already high level
+    assert _alarm_times(busy, 12.0, baseline_sec=20.0) == []
+    assert len(_alarm_times(busy, 12.0, baseline_sec=0.0)) == 1  # the plain threshold would fire
+
+
+def test_a_jump_from_a_quiet_drive_still_raises_an_alarm():
+    [c] = _alarm_times([0.1] * 12 + [0.97, 0.99, 0.96] + [0.1] * 5, 12.0, baseline_sec=20.0)
+    assert c.t_sec == pytest.approx(_window_end(13), abs=1e-6)
+    assert "0.99" in c.detail  # the model's own score is reported
+
+
+def test_the_usual_level_forgets_old_traffic():
+    probs = [0.9] * 10 + [0.1] * 12 + [0.98] + [0.1] * 6
+    assert len(_alarm_times(probs, 16.5, baseline_sec=5.0)) == 1
+
+
+def test_a_crash_in_the_first_seconds_is_not_hidden_by_missing_history():
+    assert len(_alarm_times([0.97, 0.98, 0.97] + [0.1] * 6, 6.0, baseline_sec=20.0)) == 1
+
+
+def test_default_settings_compare_with_the_usual_level():
+    c = CrashModelConfig()
+    assert (c.threshold, c.baseline_sec) == (0.95, 20.0)
