@@ -151,6 +151,11 @@ class _SecurityHeaders:
                 headers = MutableHeaders(scope=message)
                 for name, value in SECURITY_HEADERS.items():
                     headers[name] = value
+                path = scope.get("path", "")
+                if path == "/" or path.startswith("/static/"):
+                    # The page and its scripts are checked on every visit, so an update shows at once
+                    # (the file's ETag makes an unchanged file a cheap 304).
+                    headers["Cache-Control"] = "no-cache"
             await send(message)
 
         await self.app(scope, receive, with_headers if scope["type"] == "http" else send)
