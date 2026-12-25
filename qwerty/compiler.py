@@ -294,6 +294,9 @@ def _post_validate(plan: DetectionPlan, zones: Sequence[str]) -> DetectionPlan:
     data = plan.model_dump()
     data.update(yolo_classes=classes, fast_rules=[r.model_dump() for r in rules],
                 source_reason="; ".join(warnings))
+    if any(r.type == "collision_ttc" for r in rules):
+        # The collision rule is strict and misses many crashes; scans back it up, as in the online fallback.
+        data["needs_semantic_scan"] = True
     return DetectionPlan(**data)
 
 

@@ -246,3 +246,15 @@ def test_invented_zone_on_zone_entry_still_needs_a_zone(fake_vlm):
     fake_vlm.queue(_compiled(fast_rules=[FastRule(type="zone_entry", subject="person", zone="lobby")]))
     with pytest.raises(MissingZoneError):
         compile_prompt("someone enters the lobby", fake_vlm, VLMConfig())
+
+
+def test_a_compiled_collision_plan_always_keeps_the_scans(fake_vlm):
+    # Real runs on one CCTV crash clip: the model set needs_semantic_scan true once and false three times,
+    # and the strict collision rule alone missed the crash every time the scans were off.
+    fake_vlm.queue(_compiled(yolo_classes=["car", "truck"], needs_semantic_scan=False, event_labels=["collision"],
+                             fast_rules=[FastRule(type="collision_ttc", subject="car", label="collision")]))
+    assert compile_prompt("car collision", fake_vlm, VLMConfig()).needs_semantic_scan
+    # Plans without a collision rule keep the model's choice.
+    fake_vlm.queue(_compiled(yolo_classes=["car"], needs_semantic_scan=False, event_labels=["car"],
+                             fast_rules=[FastRule(type="object_presence", subject="car", label="car")]))
+    assert not compile_prompt("a red car", fake_vlm, VLMConfig()).needs_semantic_scan
