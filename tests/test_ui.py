@@ -83,3 +83,11 @@ def test_page_can_keep_alarms_the_vlm_rejects():
     js = (static / "app.js").read_text(encoding="utf-8")
     assert re.search(r'<input[^>]*type="checkbox"[^>]*name="keep_rejected"|<input[^>]*name="keep_rejected"[^>]*type="checkbox"', html)
     assert "keep_rejected" in js and ".checked" in js
+
+
+def test_page_labels_an_alarm_the_vlm_rejected_instead_of_calling_it_verified():
+    static = Path(server.__file__).parent / "static"
+    js = (static / "app.js").read_text(encoding="utf-8")
+    html = (static / "index.html").read_text(encoding="utf-8")
+    assert "is_anomaly" in js and "VLM disagrees" in js
+    assert "VLM disagrees" in html and "marked unverified" not in html

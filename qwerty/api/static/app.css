@@ -135,6 +135,7 @@ td img { display: block; width: 11rem; border-radius: 2px; }
          font-weight: 600; white-space: nowrap; }
 .badge.checked { background: var(--checked); color: #06231a; }
 .badge.unchecked { color: var(--caution); border: 1px dashed var(--caution); }
+.badge.rejected { color: var(--caution); border: 1px solid var(--caution); }
 
 @media (max-width: 52rem) {
   main { grid-template-columns: minmax(0, 1fr); }
