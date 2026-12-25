@@ -340,3 +340,34 @@ def test_live_lines_keep_working_paths_after_finalise(tmp_path):
     L.finalise()
     for row in lines(tmp_path / "incidents.jsonl"):
         assert all((tmp_path / p).is_file() for p in row["snapshot_paths"]), row["snapshot_paths"]
+
+
+def test_one_object_seen_by_the_detector_and_the_scans_is_one_incident(tmp_path):
+    # A real "a black SUV" run on a CCTV clip: the parked SUV was reported five times under two names.
+    L = log(tmp_path, gap=2.0, sem_gap=3.0)
+    scan = dict(mode="semantic_action", label="suv_detected", tracks=(), severity="low", strip_n=4)
+    L.add(result(**scan, t=4.003, start=2.002, end=4.003, conf=0.95))
+    L.add(result(mode="fast_rule", label="detect_suv", tracks=(5,), t=6.255, start=6.172, end=28.107, conf=1.0,
+                 severity="low"))
+    L.add(result(**scan, t=11.384, start=10.133, end=16.013, conf=0.9))
+    L.add(result(**scan, t=22.143, start=20.142, end=24.020, conf=1.0))
+    L.add(result(**scan, t=28.148, start=28.148, end=30.025, conf=1.0))
+    incs = L.finalise()
+    assert [(i.start_sec, i.end_sec) for i in incs] == [(2.002, 30.025)]
+    assert incs[0].track_ids == [5]
+
+
+def test_different_tracked_objects_of_one_kind_stay_apart(tmp_path):
+    # A real "how many cars" run: overlapping rows for tracks 1, 3 and 7 are three different cars.
+    L = log(tmp_path)
+    for track, start, end in ((1, 0.5, 34.0), (3, 0.58, 19.8), (7, 5.2, 8.9)):
+        L.add(result(mode="fast_rule", label="car", tracks=(track,), t=start, start=start, end=end))
+    L.add(result(mode="semantic_action", label="car_detected", tracks=(), t=6.0, start=6.0, end=8.0, strip_n=4))
+    assert len(L.finalise()) == 3  # the untracked scan joins one of them; the three cars stay apart
+
+
+def test_scans_of_one_object_far_apart_stay_apart(tmp_path):
+    L = log(tmp_path, gap=2.0, sem_gap=3.0)
+    L.add(result(mode="semantic_action", label="suv_detected", tracks=(), t=2.0, start=2.0, end=4.0, strip_n=4))
+    L.add(result(mode="semantic_action", label="detect_suv", tracks=(), t=12.0, start=12.0, end=14.0, strip_n=4))
+    assert len(L.finalise()) == 2
