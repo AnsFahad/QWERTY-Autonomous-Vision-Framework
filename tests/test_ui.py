@@ -91,3 +91,11 @@ def test_page_labels_an_alarm_the_vlm_rejected_instead_of_calling_it_verified():
     html = (static / "index.html").read_text(encoding="utf-8")
     assert "is_anomaly" in js and "VLM disagrees" in js
     assert "VLM disagrees" in html and "marked unverified" not in html
+
+
+def test_page_and_its_files_are_revalidated_so_updates_show_at_once(tmp_path):
+    with client(tmp_path) as c:
+        for path in ("/", "/static/app.js", "/static/app.css"):
+            r = c.get(path)
+            assert r.headers["cache-control"] == "no-cache", path
+            assert r.headers.get("etag") or r.headers.get("last-modified"), path  # so a repeat visit is a cheap 304
