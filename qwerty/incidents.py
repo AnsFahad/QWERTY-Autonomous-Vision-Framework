@@ -13,6 +13,7 @@ from __future__ import annotations
 import csv
 import json
 import os
+import re
 import shutil
 import queue
 import threading
@@ -49,6 +50,15 @@ EVENT_FAMILIES = (
 def _family(label: str) -> int | None:
     text = label.lower()
     return next((n for n, words in enumerate(EVENT_FAMILIES) if any(w in text for w in words)), None)
+
+
+# Words that say an object was seen, not what it is: "suv_detected" and "detect_suv" name the same thing.
+_SEEN_WORDS = frozenset({"detect", "detected", "detection", "present", "presence", "visible", "seen", "spotted",
+                         "found", "identified", "appears", "object", "a", "an", "the", "is", "in", "of"})
+
+
+def _object_key(label: str) -> frozenset[str]:
+    return frozenset(w for w in re.findall(r"[a-z0-9]+", label.lower()) if w not in _SEEN_WORDS)
 
 
 def _score(v: IncidentVerdict) -> float:
@@ -289,6 +299,9 @@ class IncidentLog:
         groups: list[list[_Episode]] = []
         for ep in sorted(self._episodes, key=lambda e: e.start):
             for g in groups:
+                if any(self._object_match(ep, e) for e in g):
+                    g.append(ep)
+                    break
                 same = [e for e in g if e.mode == ep.mode]
                 if same:
                     # Pieces of one event split by out-of-order results; never two different events.
@@ -312,6 +325,20 @@ class IncidentLog:
         return (a.mode == "semantic_action" and not a.track_ids and not b.track_ids
                 and a.start <= b.end and b.start <= a.end
                 and _family(a.anomaly_type) is not None and _family(a.anomaly_type) == _family(b.anomaly_type))
+
+    def _object_match(self, a: _Episode, b: _Episode) -> bool:
+        """One object reported by the detector and by scans under names like "suv_detected" and "detect_suv".
+        Events (collision, fight) keep their stricter rules; two tracked objects stay apart unless they share a
+        track."""
+        if _family(a.anomaly_type) is not None or _family(b.anomaly_type) is not None:
+            return False
+        key = _object_key(a.anomaly_type)
+        if not key or key != _object_key(b.anomaly_type):
+            return False
+        if a.track_ids and b.track_ids and not set(a.track_ids) & set(b.track_ids):
+            return False
+        gap = max(self._gap(a.mode), self._gap(b.mode))
+        return a.start - b.end <= gap and b.start - a.end <= gap
 
     def _cross_match(self, a: _Episode, b: _Episode) -> bool:
         if a.anomaly_type.lower() != b.anomaly_type.lower():
