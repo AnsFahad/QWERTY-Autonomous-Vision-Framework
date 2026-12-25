@@ -110,8 +110,11 @@ function incidentRow(jobId, incident, id) {
 
   const check = document.createElement("td");
   const checked = verdict.verification_status === "vlm_verified";
-  check.append(element("span", checked ? "Verified" : "Unverified",
-    checked ? "badge checked" : "badge unchecked"));
+  // An alarm the VLM looked at and rejected is only listed when the user asked to keep those.
+  const rejected = checked && verdict.is_anomaly === false;
+  const [label, style] = rejected ? ["VLM disagrees", "badge rejected"]
+    : checked ? ["Verified", "badge checked"] : ["Unverified", "badge unchecked"];
+  check.append(element("span", label, style));
   check.firstChild.setAttribute("title", verdict.verification_status);
 
   row.append(shot, times, facts, check, element("td", verdict.reasoning, "why"));
