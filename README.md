@@ -3,6 +3,8 @@
 **Find incidents in video by describing them in plain words, by showing a reference photo, or
 both.**
 
+[![QWERTY demo: a "car collision" search on CCTV footage finds the crash at 6 seconds and its aftermath, both verified, with snapshots and reasons. Click to watch the 4-minute demo.](docs/images/demo-preview.png)](https://www.loom.com/share/fab00ed793204efabefc44b14e91027c)
+
 **[Watch the demo video (about 4 minutes)](https://www.loom.com/share/fab00ed793204efabefc44b14e91027c):**
 a live CCTV collision search, a dashcam near miss found by the crash model, and normal driving
 where it correctly finds nothing.
