@@ -3,6 +3,10 @@
 **Find incidents in video by describing them in plain words, by showing a reference photo, or
 both.**
 
+**[Watch the demo video (about 4 minutes)](https://www.loom.com/share/fab00ed793204efabefc44b14e91027c):**
+a live CCTV collision search, a dashcam near miss found by the crash model, and normal driving
+where it correctly finds nothing.
+
 QWERTY watches a video file, webcam or stream and reports when and where something happened:
 "car collision", "person without a helmet", "someone climbs the fence", or "this van". It works in
 two layers:
